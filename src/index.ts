@@ -31,8 +31,10 @@ import {
   type StoredAsset,
 } from './generate.js';
 import { GenerationQueue } from './queue.js';
+import { AccountStore, type AccountRecord } from './accounts.js';
 import { UserStore, adminTokenMatches, type UserRecord } from './users.js';
 import { renderDocsPage } from './docs.js';
+import { loginPage } from './login-page.js';
 import { envValue } from './env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -42,10 +44,12 @@ const dataDir = path.resolve(envValue('DREAMINA_DATA_DIR') || path.resolve(__dir
 const jobs = new Map<string, JobRecord>();
 const assets = new Map<string, StoredAsset>();
 const users = new UserStore(dataDir);
+const accounts = new AccountStore(dataDir);
 const queue = new GenerationQueue(Math.max(1, Number(envValue('DREAMINA_MAX_CONCURRENCY') || 2) || 2));
 
 interface LoginSession {
   userId: string;
+  accountId: string;
   status: 'pending' | 'logged_in' | 'failed' | 'expired';
   userCode?: string;
   verificationUri?: string;
@@ -80,6 +84,7 @@ const generationSchema = z.object({
   references: z.array(referenceSchema).optional(),
   creditCeiling: z.number().int().positive().optional(),
   wait: z.boolean().optional(),
+  accountId: z.string().optional(),
 });
 
 function defaultCeiling(): number | null {
@@ -93,27 +98,53 @@ function bearerToken(header: string | undefined): string {
   return '';
 }
 
-function userHome(user: UserRecord): { stateDir: string; dataDir: string } {
-  const root = path.join(dataDir, 'users', user.id);
+function accountHome(user: UserRecord, account: AccountRecord): { stateDir: string; dataDir: string } {
+  const userRoot = path.join(dataDir, 'users', user.id);
+  const root = account.profile === user.profile ? userRoot : path.join(userRoot, 'accounts', account.id);
   return {
     stateDir: path.join(root, 'state'),
     dataDir: root,
   };
 }
 
-function sessionFor(user: UserRecord): CliSession {
-  const dirs = userHome(user);
+function sessionFor(user: UserRecord, account: AccountRecord): CliSession {
+  const dirs = accountHome(user, account);
   return {
-    profile: user.profile,
+    profile: account.profile,
     homeDir: process.env.HOME || dirs.dataDir,
     stateDir: dirs.stateDir,
   };
 }
 
-async function withUser<T>(user: UserRecord, task: () => Promise<T>): Promise<T> {
-  const dirs = userHome(user);
+async function withAccount<T>(user: UserRecord, account: AccountRecord, task: () => Promise<T>): Promise<T> {
+  const dirs = accountHome(user, account);
   await fs.mkdir(dirs.stateDir, { recursive: true });
-  return cliSession.run(sessionFor(user), task);
+  return cliSession.run(sessionFor(user, account), task);
+}
+
+function requireAccount(user: UserRecord, accountId?: string): AccountRecord {
+  const account = accountId ? accounts.get(accountId) : accounts.defaultFor(user.id);
+  if (!account || account.userId !== user.id) throw new Error('即梦账号不存在');
+  return account;
+}
+
+async function accountView(user: UserRecord, account: AccountRecord) {
+  const session = loginSessions.get(account.id);
+  return withAccount(user, account, async () => {
+    const auth = await authStatus();
+    const summary = auth.loggedIn ? await accountSummary() : null;
+    return {
+      id: account.id,
+      name: account.name,
+      isDefault: account.isDefault,
+      loggedIn: auth.loggedIn,
+      expiresAt: auth.expiresAt,
+      displayName: summary?.displayName || null,
+      isVip: summary?.isVip ?? null,
+      availableCredits: summary?.availableCredits ?? null,
+      login: session && !auth.loggedIn ? publicLogin(session, false) : auth.loggedIn ? { status: 'logged_in' } : { status: 'idle' },
+    };
+  });
 }
 
 function publicJob(job: JobRecord) {
@@ -126,7 +157,8 @@ function publicJob(job: JobRecord) {
     projectId: job.projectId,
     error: job.error,
     minimumCreditCeiling: job.minimumCreditCeiling,
-    queuePosition: job.status === 'queued' ? queue.position(job.userId) : 0,
+    accountId: job.accountId,
+    queuePosition: job.status === 'queued' ? queue.position(job.accountId || job.userId) : 0,
     files: job.files.map((file) => ({
       index: file.index,
       contentType: file.contentType,
@@ -161,12 +193,18 @@ async function persistJob(job: JobRecord): Promise<void> {
 async function loadPersisted(): Promise<void> {
   await fs.mkdir(dataDir, { recursive: true });
   await users.load();
+  await accounts.load();
+  for (const user of users.list()) {
+    const record = users.get(user.id);
+    if (record) await accounts.ensureDefault(record);
+  }
   const jobDir = path.join(dataDir, 'jobs');
   await fs.mkdir(jobDir, { recursive: true });
   for (const name of await fs.readdir(jobDir)) {
     if (!name.endsWith('.json')) continue;
     const job = JSON.parse(await fs.readFile(path.join(jobDir, name), 'utf8')) as JobRecord;
     if (!job.userId) job.userId = 'default';
+    if (!job.accountId) job.accountId = accounts.defaultFor(job.userId)?.id;
     jobs.set(job.id, job);
   }
   const assetFile = path.join(dataDir, 'assets.json');
@@ -174,6 +212,7 @@ async function loadPersisted(): Promise<void> {
     const saved = JSON.parse(await fs.readFile(assetFile, 'utf8')) as StoredAsset[];
     for (const asset of saved) {
       if (!asset.userId) asset.userId = 'default';
+      if (!asset.accountId) asset.accountId = accounts.defaultFor(asset.userId)?.id;
       assets.set(asset.assetId, asset);
     }
   } catch {
@@ -185,8 +224,10 @@ async function persistAssets(): Promise<void> {
   await fs.writeFile(path.join(dataDir, 'assets.json'), JSON.stringify(Array.from(assets.values()), null, 2));
 }
 
-function userAssets(userId: string): Map<string, StoredAsset> {
-  return new Map(Array.from(assets.entries()).filter(([, asset]) => asset.userId === userId));
+function userAssets(userId: string, accountId: string): Map<string, StoredAsset> {
+  return new Map(
+    Array.from(assets.entries()).filter(([, asset]) => asset.userId === userId && (!asset.accountId || asset.accountId === accountId))
+  );
 }
 
 async function executeJob(job: JobRecord): Promise<void> {
@@ -197,6 +238,14 @@ async function executeJob(job: JobRecord): Promise<void> {
     await persistJob(job);
     return;
   }
+  const account = job.accountId ? accounts.get(job.accountId) : accounts.defaultFor(user.id);
+  if (!account || account.userId !== user.id) {
+    job.status = 'failed';
+    job.error = '即梦账号不存在';
+    await persistJob(job);
+    return;
+  }
+  job.accountId = account.id;
   if (!job.request || !job.ceiling) {
     job.status = 'failed';
     job.error = '任务缺少生成参数';
@@ -207,7 +256,7 @@ async function executeJob(job: JobRecord): Promise<void> {
   job.status = 'running';
   await persistJob(job);
   try {
-    await withUser(user, async () => {
+    await withAccount(user, account, async () => {
       const count = job.request!.kind === 'image' ? Math.max(1, Math.min(job.request!.count || 1, 4)) : 1;
       const files = [];
       const startIndex = job.submitId && job.projectId ? 0 : 0;
@@ -218,9 +267,9 @@ async function executeJob(job: JobRecord): Promise<void> {
             : undefined;
         const result = await runGeneration({
           request: { ...job.request!, count: 1 },
-          dataDir: userHome(user).dataDir,
+          dataDir: accountHome(user, account).dataDir,
           jobDir: path.join(dataDir, 'outputs', job.id, String(index)),
-          assets: userAssets(user.id),
+          assets: userAssets(user.id, account.id),
           ceiling: job.ceiling!,
           resume,
           onSubmitted: async (info) => {
@@ -256,7 +305,7 @@ async function executeJob(job: JobRecord): Promise<void> {
 }
 
 function scheduleJob(job: JobRecord): Promise<void> {
-  return queue.enqueue(job.userId, () => executeJob(job));
+  return queue.enqueue(job.accountId || job.userId, () => executeJob(job));
 }
 
 async function resumeJobs(): Promise<void> {
@@ -290,10 +339,10 @@ async function ensureAdminToken(): Promise<string> {
   return token;
 }
 
-async function finishLogin(user: UserRecord, session: LoginSession): Promise<void> {
+async function finishLogin(user: UserRecord, account: AccountRecord, session: LoginSession): Promise<void> {
   if (!session.deviceCode) return;
   try {
-    await withUser(user, async () => {
+    await withAccount(user, account, async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const waited = await waitLogin(session.deviceCode!, '5m');
@@ -315,76 +364,13 @@ async function finishLogin(user: UserRecord, session: LoginSession): Promise<voi
   }
 }
 
-const loginPage = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>即梦登录</title>
-  <style>
-    body { font-family: sans-serif; max-width: 560px; margin: 48px auto; padding: 0 16px; color: #1c1917; }
-    input, button { font: inherit; padding: 8px 10px; }
-    input { width: 100%; box-sizing: border-box; margin: 8px 0 16px; }
-    button { cursor: pointer; }
-    a { color: #0f766e; }
-    .card { border: 1px solid #e7e5e4; border-radius: 12px; padding: 16px; margin-top: 16px; }
-  </style>
-</head>
-<body>
-  <h1>即梦 CLI 登录</h1>
-  <p>填入你的 API Key。服务会发起官方授权，并自行等待登录完成。</p>
-  <p><a href="/docs">查看接入文档</a></p>
-  <label>API Key</label>
-  <input id="key" type="password" autocomplete="off" />
-  <button id="start">开始登录</button>
-  <div class="card" id="status">还没有开始。</div>
-  <script>
-    const statusEl = document.getElementById('status');
-    const keyEl = document.getElementById('key');
-    let timer = null;
-    async function call(path, method) {
-      const res = await fetch(path, { method, headers: { Authorization: 'Bearer ' + keyEl.value.trim() } });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '请求失败');
-      return data;
-    }
-    function render(data) {
-      if (data.status === 'logged_in') {
-        statusEl.textContent = '登录已完成，可以开始调用服务。';
-        return;
-      }
-      if (data.status === 'pending') {
-        const link = data.verificationUriComplete || data.verificationUri || '';
-        statusEl.innerHTML = '请打开授权页完成登录' + (data.userCode ? '，验证码 ' + data.userCode : '') +
-          (link ? '<br /><a href="' + link + '" target="_blank" rel="noreferrer">' + link + '</a>' : '') +
-          '<br />服务正在等待授权。';
-        return;
-      }
-      statusEl.textContent = data.error || data.status || '等待登录';
-    }
-    async function poll() {
-      try { render(await call('/v1/auth/login', 'GET')); }
-      catch (err) { statusEl.textContent = err.message; }
-    }
-    document.getElementById('start').onclick = async () => {
-      try {
-        render(await call('/v1/auth/login', 'POST'));
-        if (timer) clearInterval(timer);
-        timer = setInterval(poll, 3000);
-      } catch (err) {
-        statusEl.textContent = err.message;
-      }
-    };
-  </script>
-</body>
-</html>`;
-
 const app = Fastify({ logger: true });
 app.setErrorHandler((error, _request, reply) => {
   if (error instanceof z.ZodError) {
     return reply.status(400).send({ error: error.issues[0]?.message || '请求参数无效' });
   }
   const message = error instanceof Error ? error.message : '服务内部错误';
+  if (message === '即梦账号不存在') return reply.status(404).send({ error: message });
   return reply.status(500).send({ error: message });
 });
 await app.register(cors, { origin: true });
@@ -394,7 +380,12 @@ await loadPersisted();
 const adminToken = await ensureAdminToken();
 const bootstrapKey = envValue('DREAMINA_SERVICE_TOKEN');
 if (bootstrapKey) {
-  await users.ensureBootstrap('default', bootstrapKey, 'default');
+  const bootstrapUser = await users.ensureBootstrap('default', bootstrapKey, 'default');
+  await accounts.ensureDefault(bootstrapUser);
+}
+for (const item of users.list()) {
+  const record = users.get(item.id);
+  if (record) await accounts.ensureDefault(record);
 }
 
 app.addHook('onRequest', async (request, reply) => {
@@ -428,10 +419,12 @@ app.get('/v1/admin/users', async () => ({ items: users.list() }));
 app.post('/v1/admin/users', async (request, reply) => {
   const body = z.object({ name: z.string().min(1) }).parse(request.body);
   const created = await users.create(body.name);
+  const account = await accounts.ensureDefault(created.user);
   return reply.status(201).send({
     id: created.user.id,
     name: created.user.name,
     profile: created.user.profile,
+    defaultAccountId: account.id,
     apiKey: created.apiKey,
     apiKeyPrefix: created.user.apiKeyPrefix,
   });
@@ -449,39 +442,33 @@ app.post('/v1/admin/users/:id/disable', async (request, reply) => {
   return { id: user.id, disabled: true };
 });
 
-app.get('/v1/status', async (request) => {
-  const user = currentUser(request);
-  return withUser(user, async () => {
-    const auth = await authStatus();
-    const account = auth.loggedIn ? await accountSummary() : null;
-    return {
-      userId: user.id,
-      name: user.name,
-      loggedIn: auth.loggedIn,
-      expiresAt: auth.expiresAt,
-      isVip: account?.isVip ?? null,
-      availableCredits: account?.availableCredits ?? null,
-      displayName: account?.displayName ?? null,
-      creditCeiling: defaultCeiling(),
-    };
-  });
-});
+function requestAccountId(request: unknown): string | undefined {
+  const query = (request as { query?: { accountId?: string } }).query?.accountId?.trim();
+  if (query) return query;
+  const body = (request as { body?: { accountId?: string } }).body;
+  const fromBody = body && typeof body === 'object' ? body.accountId?.trim() : '';
+  return fromBody || undefined;
+}
 
-app.post('/v1/auth/login', async (request) => {
-  const user = currentUser(request);
-  return withUser(user, async () => {
+async function requireOwnedAccount(user: UserRecord, accountId?: string): Promise<AccountRecord> {
+  await accounts.ensureDefault(user);
+  return requireAccount(user, accountId);
+}
+
+async function startAccountLogin(user: UserRecord, account: AccountRecord) {
+  return withAccount(user, account, async () => {
     const auth = await authStatus();
     if (auth.loggedIn) {
-      loginSessions.set(user.id, { userId: user.id, status: 'logged_in' });
-      return publicLogin(loginSessions.get(user.id), true);
+      loginSessions.set(account.id, { userId: user.id, accountId: account.id, status: 'logged_in' });
+      return publicLogin(loginSessions.get(account.id), true);
     }
-    const existing = loginSessions.get(user.id);
+    const existing = loginSessions.get(account.id);
     if (existing?.status === 'pending') return publicLogin(existing, false);
 
     const started = await startLogin();
     if (started.status === 'logged_in' || started.status === 'reused') {
-      const session = { userId: user.id, status: 'logged_in' as const };
-      loginSessions.set(user.id, session);
+      const session = { userId: user.id, accountId: account.id, status: 'logged_in' as const };
+      loginSessions.set(account.id, session);
       return publicLogin(session, true);
     }
     if (!started.deviceCode || !(started.verificationUriComplete || started.verificationUri)) {
@@ -489,6 +476,7 @@ app.post('/v1/auth/login', async (request) => {
     }
     const session: LoginSession = {
       userId: user.id,
+      accountId: account.id,
       status: 'pending',
       userCode: started.userCode,
       verificationUri: started.verificationUri,
@@ -496,46 +484,130 @@ app.post('/v1/auth/login', async (request) => {
       expiresAt: started.expiresAt,
       deviceCode: started.deviceCode,
     };
-    loginSessions.set(user.id, session);
-    void finishLogin(user, session);
+    loginSessions.set(account.id, session);
+    void finishLogin(user, account, session);
     return publicLogin(session, false);
   });
+}
+
+async function readAccountLogin(user: UserRecord, account: AccountRecord) {
+  const auth = await withAccount(user, account, () => authStatus());
+  if (auth.loggedIn) return publicLogin(loginSessions.get(account.id), true);
+  return publicLogin(loginSessions.get(account.id), false);
+}
+
+app.get('/v1/accounts', async (request) => {
+  const user = currentUser(request);
+  await accounts.ensureDefault(user);
+  const items = [];
+  for (const account of accounts.listByUser(user.id)) {
+    items.push(await accountView(user, account));
+  }
+  return { items };
+});
+
+app.post('/v1/accounts', async (request, reply) => {
+  const user = currentUser(request);
+  const body = z.object({ name: z.string().min(1) }).parse(request.body);
+  await accounts.ensureDefault(user);
+  const account = await accounts.create(user, body.name);
+  return reply.status(201).send(await accountView(user, account));
+});
+
+app.post('/v1/accounts/:id/default', async (request, reply) => {
+  const user = currentUser(request);
+  const account = await accounts.setDefault(user.id, (request.params as { id: string }).id);
+  if (!account) return reply.status(404).send({ error: '即梦账号不存在' });
+  return accountView(user, account);
+});
+
+app.post('/v1/accounts/:id/login', async (request) => {
+  const user = currentUser(request);
+  const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
+  return startAccountLogin(user, account);
+});
+
+app.get('/v1/accounts/:id/login', async (request) => {
+  const user = currentUser(request);
+  const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
+  return readAccountLogin(user, account);
+});
+
+app.post('/v1/accounts/:id/logout', async (request) => {
+  const user = currentUser(request);
+  const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
+  await withAccount(user, account, () => logoutCli());
+  loginSessions.delete(account.id);
+  return { ok: true };
+});
+
+app.get('/v1/status', async (request) => {
+  const user = currentUser(request);
+  const account = await requireOwnedAccount(user, requestAccountId(request));
+  return withAccount(user, account, async () => {
+    const auth = await authStatus();
+    const summary = auth.loggedIn ? await accountSummary() : null;
+    return {
+      userId: user.id,
+      name: user.name,
+      accountId: account.id,
+      accountName: account.name,
+      loggedIn: auth.loggedIn,
+      expiresAt: auth.expiresAt,
+      isVip: summary?.isVip ?? null,
+      availableCredits: summary?.availableCredits ?? null,
+      displayName: summary?.displayName ?? null,
+      creditCeiling: defaultCeiling(),
+    };
+  });
+});
+
+app.post('/v1/auth/login', async (request) => {
+  const user = currentUser(request);
+  const account = await requireOwnedAccount(user, requestAccountId(request));
+  return startAccountLogin(user, account);
 });
 
 app.get('/v1/auth/login', async (request) => {
   const user = currentUser(request);
-  const auth = await withUser(user, () => authStatus());
-  if (auth.loggedIn) return publicLogin(loginSessions.get(user.id), true);
-  return publicLogin(loginSessions.get(user.id), false);
+  const account = await requireOwnedAccount(user, requestAccountId(request));
+  return readAccountLogin(user, account);
 });
 
 app.post('/v1/auth/logout', async (request) => {
   const user = currentUser(request);
-  await withUser(user, () => logoutCli());
-  loginSessions.delete(user.id);
+  const account = await requireOwnedAccount(user, requestAccountId(request));
+  await withAccount(user, account, () => logoutCli());
+  loginSessions.delete(account.id);
   return { ok: true };
 });
 
 app.get('/v1/models', async (request, reply) => {
   const user = currentUser(request);
-  const type = (request.query as { type?: string }).type;
+  const query = request.query as { type?: string; accountId?: string };
+  const type = query.type;
   if (type !== 'image' && type !== 'video' && type !== 'audio') {
     return reply.status(400).send({ error: 'type 必须是 image、video 或 audio' });
   }
-  return withUser(user, async () => ({ items: await listModels(type) }));
+  const account = await requireOwnedAccount(user, query.accountId);
+  return withAccount(user, account, async () => ({ accountId: account.id, items: await listModels(type) }));
 });
 
 app.get('/v1/voices', async (request) => {
   const user = currentUser(request);
-  const model = (request.query as { model?: string }).model;
-  return withUser(user, async () => ({ items: await listVoices(model) }));
+  const query = request.query as { model?: string; accountId?: string };
+  const account = await requireOwnedAccount(user, query.accountId);
+  return withAccount(user, account, async () => ({ accountId: account.id, items: await listVoices(query.model) }));
 });
 
 app.post('/v1/assets', async (request, reply) => {
   const user = currentUser(request);
-  return withUser(user, async () => {
-    const projectId = await ensureProject(userHome(user).dataDir);
-    const uploadDir = path.join(userHome(user).dataDir, 'uploads');
+  const account = await requireOwnedAccount(user, requestAccountId(request));
+  return withAccount(user, account, async () => {
+    const loggedIn = (await authStatus()).loggedIn;
+    if (!loggedIn) return reply.status(409).send({ error: '该即梦账号还没有完成登录' });
+    const projectId = await ensureProject(accountHome(user, account).dataDir);
+    const uploadDir = path.join(accountHome(user, account).dataDir, 'uploads');
     await fs.mkdir(uploadDir, { recursive: true });
     const assetId = randomUUID();
     let filePath = '';
@@ -552,7 +624,7 @@ app.post('/v1/assets', async (request, reply) => {
       if (file.mimetype.startsWith('video/')) mediaType = 'video';
       else if (file.mimetype.startsWith('audio/')) mediaType = 'audio';
     } else {
-      const body = z.object({ url: z.string().url(), name: z.string().optional() }).parse(request.body);
+      const body = z.object({ url: z.string().url(), name: z.string().optional(), accountId: z.string().optional() }).parse(request.body);
       const res = await fetch(body.url, { signal: AbortSignal.timeout(30000) });
       if (!res.ok) return reply.status(400).send({ error: '无法下载素材地址' });
       const contentType = res.headers.get('content-type') || '';
@@ -565,10 +637,10 @@ app.post('/v1/assets', async (request, reply) => {
     }
 
     const resourceId = await uploadFile(projectId, filePath, name);
-    const asset: StoredAsset = { assetId, userId: user.id, resourceId, projectId, mediaType, filePath };
+    const asset: StoredAsset = { assetId, userId: user.id, accountId: account.id, resourceId, projectId, mediaType, filePath };
     assets.set(assetId, asset);
     await persistAssets();
-    return reply.status(201).send({ assetId, resourceId, projectId, mediaType });
+    return reply.status(201).send({ assetId, accountId: account.id, resourceId, projectId, mediaType });
   });
 });
 
@@ -586,14 +658,26 @@ app.post('/v1/generations', async (request, reply) => {
   } catch (err) {
     return reply.status(400).send({ error: err instanceof Error ? err.message : '生成参数不正确' });
   }
-  const loggedIn = await withUser(user, async () => (await authStatus()).loggedIn);
-  if (!loggedIn) return reply.status(409).send({ error: '该用户还没有完成即梦 CLI 登录' });
+  const account = await requireOwnedAccount(user, body.accountId);
+  for (const reference of body.references || []) {
+    if (!reference.assetId) continue;
+    const asset = assets.get(reference.assetId);
+    if (!asset || asset.userId !== user.id) {
+      return reply.status(400).send({ error: `素材 ${reference.assetId} 不存在` });
+    }
+    if (asset.accountId && asset.accountId !== account.id) {
+      return reply.status(400).send({ error: '素材属于另一个即梦账号，请在同一个账号下生成' });
+    }
+  }
+  const loggedIn = await withAccount(user, account, async () => (await authStatus()).loggedIn);
+  if (!loggedIn) return reply.status(409).send({ error: '该即梦账号还没有完成登录' });
 
   const now = new Date().toISOString();
   const requestBody: GenerationRequest = body;
   const job: JobRecord = {
     id: randomUUID(),
     userId: user.id,
+    accountId: account.id,
     kind: body.kind,
     status: 'queued',
     files: [],

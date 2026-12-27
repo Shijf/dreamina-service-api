@@ -48,6 +48,7 @@ export interface GenerationRequest {
 export interface StoredAsset {
   assetId: string;
   userId: string;
+  accountId?: string;
   resourceId: string;
   projectId: string;
   mediaType: string;
@@ -64,6 +65,7 @@ export interface JobFile {
 export interface JobRecord {
   id: string;
   userId: string;
+  accountId?: string;
   kind: GenerationRequest['kind'];
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'needs_credit';
   model?: string;

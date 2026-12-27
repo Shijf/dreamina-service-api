@@ -1,6 +1,6 @@
 # dreamina-service-api
 
-独立的即梦生成服务。每个调用方使用自己的 API Key。用户先完成即梦 CLI 登录，之后提交生成任务；服务会自己排队，并等待 CLI 把即梦侧的生成队列跑完。
+独立的即梦生成服务。每个调用方使用自己的 API Key，一个 Key 可以绑定多个即梦账号。用户在服务器上完成官方即梦登录后，就可以从任意电脑提交生成任务；服务会自己排队，并等待 CLI 把即梦侧的生成队列跑完。
 
 服务启动后，浏览器打开 `/docs` 就能看到接入文档，例如 `http://127.0.0.1:3010/docs`。这个页面不需要 API Key。
 
@@ -32,7 +32,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 cat /data/admin.token
 ```
 
-然后打开 `https://你的域名/docs` 查看接入文档，再打开 `https://你的域名/login`，用该用户的 API Key 完成即梦 CLI 登录。登录态保存在名为 `dreamina-data` 的卷里，重新部署不会丢。
+然后打开 `https://你的域名/docs` 查看接入文档，再打开 `https://你的域名/login`，用该用户的 API Key 给一个或多个即梦账号完成官方登录。登录态保存在服务器和 `dreamina-data` 卷里，重新部署不会丢。调用方之后不需要守在这台电脑旁边。
 
 ## 创建用户
 
@@ -45,11 +45,15 @@ curl -X POST http://127.0.0.1:3010/v1/admin/users \
 
 返回结果里的 `apiKey` 只出现一次，请交给对应调用方。
 
-## 完成 CLI 登录
+## 完成即梦账号登录
 
-浏览器打开 `http://127.0.0.1:3010/login`，填入该用户的 API Key。服务会返回官方授权链接，并自行等待登录完成。
+浏览器打开 `http://127.0.0.1:3010/login`，填入该用户的 API Key。可以添加多个即梦账号，并分别完成官方授权。服务会返回授权链接，并自行等待登录完成。
 
-也可以直接调用：
+每个账号都在服务器上走官方设备流登录。登录完成后，生成请求只需要 API Key，以及可选的 `accountId`。调用方可以离开本机。
+
+官方 CLI 凭据只保存在完成登录的那台机器和对应 profile 里。服务不接收、不导出、也不迁移本地 CLI 登录凭证。要把本地已经登录过的即梦账号用到这台服务器上，就在 `/login` 里对该账号再做一次官方授权。
+
+也可以直接调用默认账号：
 
 ```bash
 curl -X POST http://127.0.0.1:3010/v1/auth/login \
@@ -63,7 +67,22 @@ curl http://127.0.0.1:3010/v1/auth/login \
   -H "Authorization: Bearer $API_KEY"
 ```
 
-`status` 变为 `logged_in` 后即可生成。
+指定某个即梦账号：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/accounts \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"备用号"}'
+
+curl -X POST http://127.0.0.1:3010/v1/accounts/<accountId>/login \
+  -H "Authorization: Bearer $API_KEY"
+
+curl http://127.0.0.1:3010/v1/status?accountId=<accountId> \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+`loggedIn` 变为 `true` 后即可生成。不传 `accountId` 时，使用该用户的默认即梦账号。
 
 ## 调用生成
 
@@ -75,6 +94,12 @@ Authorization: Bearer <API_KEY>
 
 也支持请求头 `X-API-Key`。
 
+- `GET /v1/accounts`
+- `POST /v1/accounts`
+- `POST /v1/accounts/:id/default`
+- `POST /v1/accounts/:id/login`
+- `GET /v1/accounts/:id/login`
+- `POST /v1/accounts/:id/logout`
 - `GET /v1/status`
 - `POST /v1/auth/login`
 - `GET /v1/auth/login`
@@ -85,6 +110,8 @@ Authorization: Bearer <API_KEY>
 - `POST /v1/generations`
 - `GET /v1/generations/:id`
 - `GET /v1/generations/:id/files/:index`
+
+生成、查模型、上传素材都可以带 `accountId`。不同即梦账号可以同时跑任务，同一个账号仍然按顺序排队。素材只能用在上传它的那个即梦账号上。
 
 生成请求会进入队列。服务提交后由 CLI 持续 `operation wait`，直到产物完成或失败。调用方查询任务状态即可，不必自己操作 CLI。
 

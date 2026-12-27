@@ -31,9 +31,39 @@ curl http://127.0.0.1:3010/v1/models?type=video \
 ## 调用前准备
 
 1. 用管理令牌创建用户，保存只出现一次的 `apiKey`。
-2. 打开 `/login`，用这个 API Key 完成即梦 CLI 登录。
-3. 确认 `GET /v1/status` 返回 `loggedIn: true`。
+2. 打开 `/login`，用这个 API Key 给一个或多个即梦账号完成官方登录。授权发生在服务器上，登录态留在服务器。
+3. 确认 `GET /v1/status` 返回 `loggedIn: true`。多个账号时，用 `accountId` 查看指定账号。
 4. 每次生成都要有正整数积分上限：请求里传 `creditCeiling`，或在服务环境设置 `DREAMINA_CREDIT_CEILING`。上限不够时，CLI 会在扣费前停下，任务状态变成 `needs_credit`。
+
+一个 API Key 可以管理多个即梦账号：
+
+```bash
+curl http://127.0.0.1:3010/v1/accounts \
+  -H "Authorization: Bearer $API_KEY"
+
+curl -X POST http://127.0.0.1:3010/v1/accounts \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"备用号"}'
+```
+
+返回的 `id` 就是后面要用的 `accountId`。登录这个账号：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/accounts/<accountId>/login \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+打开 `verificationUriComplete`，用户在即梦官方页面完成授权。服务会自己等待。查状态：
+
+```bash
+curl http://127.0.0.1:3010/v1/accounts/<accountId>/login \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+不传 `accountId` 的请求使用该用户的默认账号。`POST /v1/accounts/<accountId>/default` 可以更换默认账号。`/v1/auth/login`、`/v1/auth/logout` 仍然作用于默认账号。
+
+登录完成后，调用方可以从任意电脑提交生成，不需要留在部署这台服务的电脑上。官方 CLI 的登录凭证只保存在服务器对应 profile 中。服务不接收本地 CLI 凭证文件，也不把凭证导出给调用方。本地电脑上已经登录过的即梦账号，需要在这台服务器上再完成一次官方授权。
 
 除 `GET /health` 和 `GET /login` 外，请求都要带：
 
@@ -57,6 +87,7 @@ Authorization: Bearer <API_KEY>
   "resolution": "720p",
   "durationSec": 5,
   "count": 1,
+  "accountId": "可选，指定用哪一个即梦账号",
   "creditCeiling": 20,
   "wait": false,
   "references": [
@@ -77,6 +108,7 @@ Authorization: Bearer <API_KEY>
 | `ratio` | 否 | 不传时默认 `9:16`。模型不支持该比例时，改用该模型允许的值 |
 | `resolution` | 否 | 图片默认 `2K`，视频默认 `720p` |
 | `durationSec` | 视频建议传 | 超出模型范围时，服务会收到该模型的最小或最大时长 |
+| `accountId` | 否 | 使用哪一个已登录的即梦账号。不传时用默认账号 |
 | `count` | 否 | 仅图片有效，服务当前接受 1 到 4。服务会拆成多次 `--count 1` |
 | `references` | 视模式而定 | 每项必须有 `url` 或 `assetId` |
 | `creditCeiling` | 环境未设置时必填 | 本次最多允许消耗的积分 |
@@ -403,7 +435,7 @@ curl -X POST http://127.0.0.1:3010/v1/generations \
 后续业务系统按这个顺序接即可：
 
 1. 保存该用户的 API Key，不要共用管理令牌。
-2. 先确认 `/v1/status` 已登录。
+2. 先确认要用的即梦账号已经登录。多个账号时带上 `accountId`。素材上传和后续生成必须使用同一个 `accountId`。
 3. 用 `/v1/models?type=image` 和 `/v1/models?type=video` 判断模型是否支持目标模式和素材数量。
 4. 图片：没有参考图传 `t2i`，有参考图传 `i2i`。
 5. 视频：没有素材传 `t2v`；只有首帧或首尾帧传 `first_last_frame`，并带上 `role`；参考图超过 2 张、混入视频或音频、或要保留指定比例时传 `m2v`。
@@ -441,7 +473,9 @@ async function generate(baseUrl: string, apiKey: string, body: Record<string, un
 | HTTP / 状态 | 原因 | 处理 |
 | --- | --- | --- |
 | `401` | API Key 缺失或错误 | 换该用户自己的 Key |
-| `409` 且提示未登录 | 该用户还没完成 CLI 登录 | 打开 `/login` |
+| `409` 且提示未登录 | 这个即梦账号还没在服务器上完成登录 | 打开 `/login`，或调用该账号的登录接口 |
+| `404` 且提示即梦账号不存在 | `accountId` 不属于当前 API Key | 先 `GET /v1/accounts` 核对 |
+| `400` 且提示素材属于另一个即梦账号 | 上传素材和生成用了不同账号 | 改成同一个 `accountId` |
 | `400` | 模式和素材不匹配，或缺少 `creditCeiling` | 按上面的模式表改请求 |
 | 任务 `needs_credit` | 报价高于上限 | 提高 `creditCeiling` 后重新提交 |
 | 任务 `failed`，模型不支持 | 选了不能做该模式的模型 | 换 `/v1/models` 里支持该模式的模型 |
