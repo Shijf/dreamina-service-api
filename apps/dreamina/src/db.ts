@@ -180,6 +180,13 @@ async function ensureSchema(): Promise<void> {
       meta_key VARCHAR(64) NOT NULL PRIMARY KEY,
       meta_value TEXT NOT NULL
     )`,
+    `CREATE TABLE IF NOT EXISTS api_keys (
+      id VARCHAR(32) NOT NULL PRIMARY KEY,
+      user_id VARCHAR(32) NOT NULL,
+      api_key_hash VARCHAR(64) NOT NULL,
+      api_key_prefix VARCHAR(16) NOT NULL,
+      created_at VARCHAR(40) NOT NULL
+    )`,
   ];
   for (const sql of statements) await db().exec(sql);
   await ensureColumn('accounts', 'jimeng_user_id', 'VARCHAR(64)');
@@ -240,6 +247,44 @@ export async function loadUsers(): Promise<UserRecord[]> {
     disabled: Number(row.disabled) === 1,
     createdAt: row.created_at,
   }));
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  userId: string;
+  apiKeyHash: string;
+  apiKeyPrefix: string;
+  createdAt: string;
+}
+
+export async function loadApiKeys(): Promise<ApiKeyRecord[]> {
+  const rows = await db().query<{
+    id: string;
+    user_id: string;
+    api_key_hash: string;
+    api_key_prefix: string;
+    created_at: string;
+  }>('SELECT id, user_id, api_key_hash, api_key_prefix, created_at FROM api_keys');
+  return rows.map((row) => ({
+    id: row.id,
+    userId: row.user_id,
+    apiKeyHash: row.api_key_hash,
+    apiKeyPrefix: row.api_key_prefix,
+    createdAt: row.created_at,
+  }));
+}
+
+export async function saveApiKey(key: ApiKeyRecord): Promise<void> {
+  await upsert(
+    'api_keys',
+    'id',
+    ['id', 'user_id', 'api_key_hash', 'api_key_prefix', 'created_at'],
+    [key.id, key.userId, key.apiKeyHash, key.apiKeyPrefix, key.createdAt]
+  );
+}
+
+export async function deleteApiKeys(userId: string): Promise<void> {
+  await db().exec('DELETE FROM api_keys WHERE user_id = ?', [userId]);
 }
 
 export async function saveUser(user: UserRecord): Promise<void> {

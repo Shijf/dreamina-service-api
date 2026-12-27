@@ -490,16 +490,25 @@ async function bindConnect(session: ConnectSession): Promise<void> {
     const user = users.get(existing.userId);
     if (!user) throw new Error('调用方不存在');
     if (user.disabled) throw new Error('这个调用方已停用');
-    existing.profile = session.profile;
+    const alreadyLoggedIn = await withAccount(user, existing, async () => (await authStatus()).loggedIn).catch(() => false);
     existing.jimengUserId = summary.userId;
     existing.displayName = summary.displayName;
     if (summary.displayName && (existing.name === '默认即梦账号' || existing.name === existing.id)) {
       existing.name = summary.displayName;
     }
-    await accounts.save(existing);
-    await adoptConnectState(session, user, existing);
+    if (!alreadyLoggedIn) {
+      existing.profile = session.profile;
+      await accounts.save(existing);
+      await adoptConnectState(session, user, existing);
+    } else {
+      await accounts.save(existing);
+      await fs.rm(session.stateDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+    const issued = await users.addKey(user.id);
+    if (!issued) throw new Error('这个调用方已停用');
     session.userId = user.id;
     session.accountId = existing.id;
+    session.apiKeyOnce = issued.apiKey;
     return;
   }
   const created = await users.create(summary.displayName || '即梦用户', createApiKey(), session.profile);
@@ -834,10 +843,7 @@ app.post(`${paths.adminApi}/users/:id/accounts/:accountId/logout`, async (reques
   const user = users.get(params.id);
   const account = accounts.get(params.accountId);
   if (!user || !account || account.userId !== user.id) return reply.status(404).send({ error: '即梦账号不存在' });
-  await withAccount(user, account, () => logoutCli());
-  loginSessions.delete(account.id);
-  const auth = await withAccount(user, account, () => authStatus());
-  return { ok: true, loggedIn: auth.loggedIn };
+  return logoutAccount(user, account);
 });
 
 function requestAccountId(request: unknown): string | undefined {
@@ -851,6 +857,17 @@ function requestAccountId(request: unknown): string | undefined {
 async function requireOwnedAccount(user: UserRecord, accountId?: string): Promise<AccountRecord> {
   await accounts.ensureDefault(user);
   return requireAccount(user, accountId);
+}
+
+async function logoutAccount(user: UserRecord, account: AccountRecord) {
+  await withAccount(user, account, () => logoutCli());
+  loginSessions.delete(account.id);
+  let auth = await withAccount(user, account, () => authStatus());
+  if (auth.loggedIn) {
+    await withAccount(user, account, () => logoutCli());
+    auth = await withAccount(user, account, () => authStatus());
+  }
+  return { ok: !auth.loggedIn, loggedIn: auth.loggedIn };
 }
 
 async function startAccountLogin(user: UserRecord, account: AccountRecord) {
@@ -934,10 +951,7 @@ app.get(route('/v1/accounts/:id/login'), async (request) => {
 app.post(route('/v1/accounts/:id/logout'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
-  await withAccount(user, account, () => logoutCli());
-  loginSessions.delete(account.id);
-  const auth = await withAccount(user, account, () => authStatus());
-  return { ok: true, loggedIn: auth.loggedIn };
+  return logoutAccount(user, account);
 });
 
 app.get(route('/v1/status'), async (request) => {
@@ -976,10 +990,7 @@ app.get(route('/v1/auth/login'), async (request) => {
 app.post(route('/v1/auth/logout'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, requestAccountId(request));
-  await withAccount(user, account, () => logoutCli());
-  loginSessions.delete(account.id);
-  const auth = await withAccount(user, account, () => authStatus());
-  return { ok: true, loggedIn: auth.loggedIn };
+  return logoutAccount(user, account);
 });
 
 app.get(route('/v1/models'), async (request, reply) => {

@@ -342,7 +342,15 @@ app.post(`${paths.connect}/bind`, async (request, reply) => {
     const user = users.get(existing.userId);
     if (!user || user.disabled) return reply.status(409).send({ error: '这个调用方已停用' });
     await bindAccount(existing, body.token);
-    return { needsKey: true, userId: user.id, accountId: existing.id };
+    const issued = await users.addKey(user.id);
+    if (!issued) return reply.status(409).send({ error: '这个调用方已停用' });
+    return {
+      needsKey: false,
+      userId: user.id,
+      accountId: existing.id,
+      apiKey: issued.apiKey,
+      credits: existing.credits || null,
+    };
   }
   await creditStatus(body.token.trim());
   const created = await users.create(body.name?.trim() || 'Vidu 用户', createApiKey());

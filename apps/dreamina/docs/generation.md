@@ -125,7 +125,7 @@ curl -X POST http://127.0.0.1:3010/v1/connect/exchange \
   -d '{"code":"一次性登录码"}'
 ```
 
-首次登录会返回 `apiKey`。同一个即梦账号再次登录时，不会返回旧 Key；如果调用方已经丢了 Key，再传 `"reissue": true` 重新发放，旧 Key 会立即失效。
+首次登录会返回 `apiKey`。同一个即梦账号再次登录时，会给这次登录再发一个新的 `apiKey`，之前发出的 Key 继续有效。只有显式传 `"reissue": true` 时，才会作废旧 Key 并重新发放。
 
 也可以在自己的页面里直接发起登录：
 

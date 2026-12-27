@@ -39,7 +39,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; apiB
 
     <section class="card" id="startCard">
       <strong>还没有绑定</strong>
-      <p class="muted">首次绑定会自动开通调用身份，并显示一次 API Key。请马上保存。</p>
+      <p class="muted">首次绑定会自动开通调用身份。同一个 Vidu Token 再次绑定会给当前浏览器一个新的 API Key，原来的 Key 继续有效。</p>
       <label>Vidu Token</label>
       <input id="startToken" type="password" autocomplete="off" />
       <div class="actions">
@@ -76,7 +76,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; apiB
       <p class="muted">一个 API Key 可以绑定多个 Vidu 账号。生成时可以指定用哪一个。</p>
       <div id="accounts"></div>
       <div class="actions">
-        <button class="secondary" id="leave">退出这个页面</button>
+        <button class="secondary" id="leave">离开这个页面</button>
       </div>
     </section>
 

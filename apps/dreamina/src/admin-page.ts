@@ -206,7 +206,7 @@ export function adminPage(adminApiPath: string): string {
           const result = await call('/users/' + userId + '/accounts/' + accountId + '/logout', 'POST', {});
           if (timers[accountId]) clearInterval(timers[accountId]);
           await refresh();
-          setStatus(result.loggedIn ? '退出没有完成，请再试一次。' : '已退出即梦登录。现在可以重新登录。', Boolean(result.loggedIn));
+          setStatus(result.loggedIn ? '即梦登录还在，退出没有完成。' : '已退出即梦登录。现在可以重新登录。', Boolean(result.loggedIn));
           return;
         }
         await refresh();

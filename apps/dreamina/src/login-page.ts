@@ -41,7 +41,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
 
     <section class="card" id="startCard">
       <strong>还没有登录</strong>
-      <p class="muted">首次登录会自动开通调用身份，并显示一次 API Key。请马上保存。</p>
+      <p class="muted">首次登录会自动开通调用身份。同一个即梦账号可以在多个浏览器登录，每次都会给当前浏览器一个新的 API Key，原来的 Key 继续有效。</p>
       <div class="actions">
         <button id="startLogin">登录即梦</button>
         <button class="secondary" id="showKey">我已有 API Key</button>
@@ -103,7 +103,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
       <p class="muted">一个 API Key 可以绑定多个即梦账号。生成时可以指定用哪一个。</p>
       <div id="accounts"></div>
       <div class="actions">
-        <button class="secondary" id="leave">退出这个页面</button>
+        <button class="secondary" id="leave">离开这个页面</button>
       </div>
     </section>
 
@@ -201,7 +201,8 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     async function enterConsole() {
       const data = await request(CFG.apiBase + '/v1/accounts', 'GET', null, userHeaders());
       const items = data.items || [];
-      const expired = items.some((item) => !item.loggedIn);
+      const currentAccount = items.find((item) => item.isDefault) || items[0];
+      const expired = Boolean(currentAccount && !currentAccount.loggedIn);
       show('startCard', false);
       show('keyCard', false);
       show('reissueCard', false);
@@ -216,7 +217,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
           '<p class="muted">积分 ' + escapeHtml(current.availableCredits || '-') +
           (current.expiresAt ? ' · 登录有效期至 ' + escapeHtml(current.expiresAt) : '') + '</p>'
         : '';
-      setStatus(expired ? '有账号需要重新登录。' : '已登录。');
+      setStatus(expired ? '默认即梦账号需要重新登录。' : '已登录。');
     }
 
     function loginText(item) {
@@ -373,7 +374,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
           const result = await request(CFG.apiBase + '/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
           if (timers[accountId]) clearInterval(timers[accountId]);
           await enterConsole();
-          setStatus(result.loggedIn ? '退出没有完成，请再试一次。' : '已退出即梦登录。现在可以重新登录。', Boolean(result.loggedIn));
+          setStatus(result.loggedIn ? '即梦登录还在，退出没有完成。' : '已退出这个即梦账号。其他浏览器也会看到未登录。', Boolean(result.loggedIn));
         }
       } catch (err) {
         setStatus(err.message, true);
