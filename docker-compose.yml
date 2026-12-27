@@ -2,19 +2,30 @@ services:
   dreamina:
     build: .
     image: dreamina-service-api:local
-    ports:
-      - "${DREAMINA_SERVICE_PORT:-3010}:3010"
+    restart: unless-stopped
+    expose:
+      - "3010"
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       DREAMINA_DATA_DIR: /data
       DREAMINA_SERVICE_HOST: 0.0.0.0
       DREAMINA_SERVICE_PORT: "3010"
       DREAMINA_CANVAS_BIN: /usr/local/bin/dreamina-canvas
       HOME: /data/home
+      DREAMINA_ADMIN_TOKEN: ${DREAMINA_ADMIN_TOKEN:-}
+      DREAMINA_SERVICE_TOKEN: ${DREAMINA_SERVICE_TOKEN:-}
+      DREAMINA_CREDIT_CEILING: ${DREAMINA_CREDIT_CEILING:-}
+      DREAMINA_MAX_CONCURRENCY: ${DREAMINA_MAX_CONCURRENCY:-2}
     volumes:
       - dreamina-data:/data
-    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3010/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
 
 volumes:
   dreamina-data:

@@ -7,10 +7,30 @@
 ```bash
 cp .env.example .env
 # 填写 DREAMINA_ADMIN_TOKEN
-docker compose up -d --build
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ```
 
 服务监听 `http://127.0.0.1:3010`。登录态、用户和任务都保存在 Docker 卷 `dreamina-data` 中。
+
+## Dokploy 一键部署
+
+仓库已经按 Dokploy Compose 准备好：从 GitHub 拉取、构建镜像、持久化 `/data`，域名在 Dokploy 里绑定到服务 `dreamina` 的 `3010` 端口。
+
+1. 在 Dokploy 创建项目，新增 **Compose** 服务。
+2. Source 选择 GitHub，仓库 `Shijf/dreamina-service-api`，分支 `main`，Compose Path 填 `docker-compose.yml`。
+3. 打开 Environment，粘贴 `.env.dokploy.example` 的内容。`DREAMINA_ADMIN_TOKEN` 可以自己填一串随机值；留空也可以，服务会自动生成。
+4. 打开 Autodeploy。
+5. 在 Domains 里添加域名：Service 选 `dreamina`，Container Port 填 `3010`，打开 HTTPS。
+6. 点击 Deploy。第一次构建会安装官方即梦 CLI，需要服务器能访问 `jimeng.jianying.com`。
+
+部署完成后：
+
+```bash
+# 如果 Environment 里没填管理令牌，到容器终端查看自动生成的值
+cat /data/admin.token
+```
+
+然后打开 `https://你的域名/login`，用该用户的 API Key 完成即梦 CLI 登录。登录态保存在名为 `dreamina-data` 的卷里，重新部署不会丢。
 
 ## 创建用户
 

@@ -1,0 +1,4 @@
+services:
+  dreamina:
+    ports:
+      - "${DREAMINA_SERVICE_PORT:-3010}:3010"
