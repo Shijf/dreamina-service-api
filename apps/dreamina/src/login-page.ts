@@ -19,6 +19,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     .ok { color: #0f766e; }
     .bad { color: #b91c1c; }
     .warn { background: #fff7ed; border-color: #fdba74; }
+    .hint { background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 12px; padding: 12px 14px; margin-top: 16px; }
     button, input { font: inherit; }
     button { cursor: pointer; border: 0; border-radius: 10px; padding: 10px 14px; background: #1c1917; color: #fff; }
     button.secondary { background: #fff; color: #1c1917; border: 1px solid #d6d3d1; }
@@ -30,6 +31,9 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     .key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; background: #fafaf9; padding: 12px; border-radius: 10px; }
     .account { border-top: 1px solid #f5f5f4; padding-top: 14px; margin-top: 14px; }
     .account:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+    #status { position: sticky; bottom: 12px; margin-top: 16px; padding: 10px 12px; border-radius: 12px; background: #fff; border: 1px solid #e7e5e4; min-height: 42px; }
+    #status:empty { display: none; }
+    body.busy button:not(#cancelWait) { opacity: .55; cursor: progress; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -38,6 +42,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     <h1>登录即梦</h1>
     <p class="muted">点一次按钮，在即梦官方页面完成授权。登录态保存在这台服务器上，之后用 API Key 调用生成即可。</p>
     <p><a id="docsLink" href="#">查看接入文档</a></p>
+    <div class="hint muted">登录、退出和刷新都会向即梦查询当前状态，第一次通常要等几秒。点击后下面会出现进度提示，请等它结束，不要连续点同一个按钮。</div>
 
     <section class="card" id="startCard">
       <strong>还没有登录</strong>
@@ -100,9 +105,10 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
         <input id="accountName" placeholder="新即梦账号名称，例如 主号 / 备用号" />
         <button id="addAccount">添加账号</button>
       </div>
-      <p class="muted">一个 API Key 可以绑定多个即梦账号。生成时可以指定用哪一个。</p>
+      <p class="muted">一个 API Key 可以绑定多个即梦账号。生成时可以指定用哪一个。账号状态会先显示最近一次查询结果。</p>
       <div id="accounts"></div>
       <div class="actions">
+        <button class="secondary" id="refreshAccounts">刷新状态</button>
         <button class="secondary" id="leave">离开这个页面</button>
       </div>
     </section>
@@ -116,6 +122,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     let apiKey = sessionStorage.getItem('dreaminaApiKey') || '';
     let connect = null;
     let pollTimer = null;
+    let busy = false;
 
     document.getElementById('docsLink').href = CFG.docsPath;
 
@@ -139,6 +146,14 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     }
     function userHeaders() { return { Authorization: 'Bearer ' + apiKey }; }
     function secretHeaders() { return { 'X-Connect-Secret': connect.secret }; }
+    async function withBusy(text, work) {
+      if (busy) return;
+      busy = true;
+      document.body.classList.add('busy');
+      setStatus(text);
+      try { return await work(); }
+      finally { busy = false; document.body.classList.remove('busy'); }
+    }
 
     function resetHome() {
       ['startCard','waitCard','keyCard','reissueCard','existingCard','expiredCard','consoleCard'].forEach((id) => show(id, false));
@@ -147,21 +162,23 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     }
 
     async function startConnect() {
-      setStatus('');
-      show('startCard', false);
-      show('existingCard', false);
-      show('waitCard', true);
-      document.getElementById('waitText').textContent = '正在准备授权链接…';
-      const data = await request(CFG.connectPath + '/sessions', 'POST', CFG.returnUrl ? { returnUrl: CFG.returnUrl } : {});
-      connect = data;
-      const link = data.verificationUriComplete || data.verificationUri || '';
-      document.getElementById('authLink').href = link || '#';
-      document.getElementById('waitText').textContent = link ? '授权页如果没有自动打开，请点击下面的按钮。' : '没有拿到授权链接。';
-      document.getElementById('userCode').textContent = data.userCode ? '验证码：' + data.userCode : '';
-      if (link) window.open(link, '_blank', 'noopener');
-      if (pollTimer) clearInterval(pollTimer);
-      pollTimer = setInterval(pollConnect, 2500);
-      await pollConnect();
+      await withBusy('正在向即梦申请授权链接，请稍候…', async () => {
+        show('startCard', false);
+        show('existingCard', false);
+        show('waitCard', true);
+        document.getElementById('waitText').textContent = '正在准备授权链接…';
+        const data = await request(CFG.connectPath + '/sessions', 'POST', CFG.returnUrl ? { returnUrl: CFG.returnUrl } : {});
+        connect = data;
+        const link = data.verificationUriComplete || data.verificationUri || '';
+        document.getElementById('authLink').href = link || '#';
+        document.getElementById('waitText').textContent = link ? '授权页如果没有自动打开，请点击下面的按钮。' : '没有拿到授权链接。';
+        document.getElementById('userCode').textContent = data.userCode ? '验证码：' + data.userCode : '';
+        if (link) window.open(link, '_blank', 'noopener');
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(pollConnect, 2500);
+        setStatus('请在即梦官方页面完成授权。');
+        await pollConnect();
+      });
     }
 
     async function pollConnect() {
@@ -179,6 +196,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
           setStatus(data.error || '登录没有完成', true);
           return;
         }
+        setStatus('授权已完成，正在领取 API Key…');
         const claimed = await request(CFG.connectPath + '/sessions/' + connect.id + '/claim', 'POST', {}, secretHeaders());
         if (claimed.redirectUrl) {
           location.href = claimed.redirectUrl;
@@ -190,16 +208,18 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
           sessionStorage.setItem('dreaminaApiKey', apiKey);
           document.getElementById('apiKeyText').textContent = apiKey;
           show('keyCard', true);
+          setStatus('请马上保存这个 API Key。');
           return;
         }
         show('reissueCard', true);
+        setStatus('这个即梦账号已经开通过。');
       } catch (err) {
         setStatus(err.message, true);
       }
     }
 
-    async function enterConsole() {
-      const data = await request(CFG.apiBase + '/v1/accounts', 'GET', null, userHeaders());
+    async function enterConsole(fresh) {
+      const data = await request(CFG.apiBase + '/v1/accounts' + (fresh ? '?refresh=1' : ''), 'GET', null, userHeaders());
       const items = data.items || [];
       const currentAccount = items.find((item) => item.isDefault) || items[0];
       const expired = Boolean(currentAccount && !currentAccount.loggedIn);
@@ -254,18 +274,17 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
         const data = await request(CFG.apiBase + '/v1/accounts/' + accountId + '/login', 'GET', null, userHeaders());
         if (data.status === 'logged_in') {
           clearInterval(timers[accountId]);
-          await enterConsole();
+          await enterConsole(true);
           setStatus('即梦登录已完成。');
           return;
         }
         if (data.status === 'failed' || data.status === 'expired') {
           clearInterval(timers[accountId]);
-          await enterConsole();
+          await enterConsole(true);
           setStatus(data.error || '登录没有完成', true);
           return;
         }
-        const accounts = await request(CFG.apiBase + '/v1/accounts', 'GET', null, userHeaders());
-        renderAccounts(accounts.items || []);
+        setStatus('正在等待即梦授权。完成后页面会自动更新。');
       } catch (err) {
         setStatus(err.message, true);
       }
@@ -283,6 +302,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     document.getElementById('showKey').onclick = () => {
       show('startCard', false);
       show('existingCard', true);
+      setStatus('填入已有的 API Key 后点进入。');
     };
     document.getElementById('backStart').onclick = resetHome;
     document.getElementById('useOldKey').onclick = () => {
@@ -293,88 +313,113 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
       await navigator.clipboard.writeText(apiKey);
       setStatus('API Key 已复制。');
     };
-    document.getElementById('enterAfterKey').onclick = () => enterConsole().catch((err) => setStatus(err.message, true));
+    document.getElementById('enterAfterKey').onclick = () => withBusy('正在读取即梦登录状态和积分，请稍候…', () => enterConsole(false)).catch((err) => setStatus(err.message, true));
     document.getElementById('enterKey').onclick = async () => {
       apiKey = document.getElementById('keyInput').value.trim();
+      if (!apiKey) {
+        setStatus('请填写 API Key。', true);
+        return;
+      }
       try {
         sessionStorage.setItem('dreaminaApiKey', apiKey);
-        await enterConsole();
+        await withBusy('正在读取即梦登录状态和积分，请稍候…', () => enterConsole(false));
       } catch (err) {
         setStatus(err.message, true);
       }
     };
     document.getElementById('reissueKey').onclick = async () => {
       try {
-        const data = await request(CFG.connectPath + '/sessions/' + connect.id + '/reissue', 'POST', {}, secretHeaders());
-        apiKey = data.apiKey;
-        sessionStorage.setItem('dreaminaApiKey', apiKey);
-        document.getElementById('apiKeyText').textContent = apiKey;
-        show('reissueCard', false);
-        show('keyCard', true);
+        await withBusy('正在重新发放 API Key…', async () => {
+          const data = await request(CFG.connectPath + '/sessions/' + connect.id + '/reissue', 'POST', {}, secretHeaders());
+          apiKey = data.apiKey;
+          sessionStorage.setItem('dreaminaApiKey', apiKey);
+          document.getElementById('apiKeyText').textContent = apiKey;
+          show('reissueCard', false);
+          show('keyCard', true);
+          setStatus('新的 API Key 已发放，旧 Key 已失效。请马上保存。');
+        });
       } catch (err) {
         setStatus(err.message, true);
       }
     };
     document.getElementById('relogin').onclick = async () => {
       try {
-        const data = await request(CFG.apiBase + '/v1/accounts', 'GET', null, userHeaders());
-        const target = (data.items || []).find((item) => !item.loggedIn) || (data.items || [])[0];
-        if (!target) throw new Error('没有可登录的即梦账号');
-        if (target.loggedIn) {
-          await request(CFG.apiBase + '/v1/accounts/' + target.id + '/logout', 'POST', {}, userHeaders());
-        }
-        const started = await request(CFG.apiBase + '/v1/accounts/' + target.id + '/login', 'POST', {}, userHeaders());
-        const link = started.verificationUriComplete || started.verificationUri;
-        if (link) window.open(link, '_blank', 'noopener');
-        if (timers[target.id]) clearInterval(timers[target.id]);
-        timers[target.id] = setInterval(() => pollAccount(target.id), 2500);
-        setStatus('请在即梦官方页面完成授权。');
+        await withBusy('正在准备重新登录，请稍候…', async () => {
+          const data = await request(CFG.apiBase + '/v1/accounts', 'GET', null, userHeaders());
+          const target = (data.items || []).find((item) => !item.loggedIn) || (data.items || [])[0];
+          if (!target) throw new Error('没有可登录的即梦账号');
+          if (target.loggedIn) {
+            setStatus('正在退出当前即梦登录…');
+            await request(CFG.apiBase + '/v1/accounts/' + target.id + '/logout', 'POST', {}, userHeaders());
+          }
+          setStatus('正在申请即梦授权链接…');
+          const started = await request(CFG.apiBase + '/v1/accounts/' + target.id + '/login', 'POST', {}, userHeaders());
+          const link = started.verificationUriComplete || started.verificationUri;
+          if (link) window.open(link, '_blank', 'noopener');
+          if (timers[target.id]) clearInterval(timers[target.id]);
+          timers[target.id] = setInterval(() => pollAccount(target.id), 2500);
+          setStatus('请在即梦官方页面完成授权。');
+        });
       } catch (err) {
         setStatus(err.message, true);
       }
     };
     document.getElementById('addAccount').onclick = async () => {
       try {
-        const name = document.getElementById('accountName').value.trim() || '即梦账号';
-        await request(CFG.apiBase + '/v1/accounts', 'POST', { name }, userHeaders());
-        document.getElementById('accountName').value = '';
-        await enterConsole();
+        await withBusy('正在添加账号…', async () => {
+          const name = document.getElementById('accountName').value.trim() || '即梦账号';
+          await request(CFG.apiBase + '/v1/accounts', 'POST', { name }, userHeaders());
+          document.getElementById('accountName').value = '';
+          await enterConsole(false);
+          setStatus('账号已添加。新账号还需要单独登录即梦。');
+        });
       } catch (err) {
         setStatus(err.message, true);
       }
     };
+    document.getElementById('refreshAccounts').onclick = () => withBusy('正在重新查询即梦登录状态和积分…', async () => {
+      await enterConsole(true);
+      setStatus('状态已刷新。');
+    }).catch((err) => setStatus(err.message, true));
     document.getElementById('accounts').onclick = async (event) => {
       const button = event.target.closest('button');
       const card = event.target.closest('[data-id]');
-      if (!button || !card) return;
+      if (!button || !card || busy) return;
       const accountId = card.getAttribute('data-id');
       try {
         if (button.dataset.act === 'login' || button.dataset.act === 'relogin') {
-          if (button.dataset.act === 'relogin') {
-            await request(CFG.apiBase + '/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
-          }
-          const started = await request(CFG.apiBase + '/v1/accounts/' + accountId + '/login', 'POST', {}, userHeaders());
-          const link = started.verificationUriComplete || started.verificationUri;
-          if (started.status === 'logged_in' && !link) {
-            await enterConsole();
-            setStatus('这个账号已经登录。');
-            return;
-          }
-          if (link) window.open(link, '_blank', 'noopener');
-          if (timers[accountId]) clearInterval(timers[accountId]);
-          timers[accountId] = setInterval(() => pollAccount(accountId), 2500);
-          await enterConsole();
-          setStatus(link ? '请打开即梦授权页完成登录。授权页没有自动打开时，点账号下面的链接。' : '正在等待即梦授权。');
+          await withBusy(button.dataset.act === 'relogin' ? '正在退出并重新申请即梦授权…' : '正在申请即梦授权链接…', async () => {
+            if (button.dataset.act === 'relogin') {
+              await request(CFG.apiBase + '/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
+            }
+            const started = await request(CFG.apiBase + '/v1/accounts/' + accountId + '/login', 'POST', {}, userHeaders());
+            const link = started.verificationUriComplete || started.verificationUri;
+            if (started.status === 'logged_in' && !link) {
+              await enterConsole(true);
+              setStatus('这个账号已经登录。');
+              return;
+            }
+            if (link) window.open(link, '_blank', 'noopener');
+            if (timers[accountId]) clearInterval(timers[accountId]);
+            timers[accountId] = setInterval(() => pollAccount(accountId), 2500);
+            await enterConsole(false);
+            setStatus(link ? '请打开即梦授权页完成登录。授权页没有自动打开时，点账号下面的链接。' : '正在等待即梦授权。');
+          });
         }
         if (button.dataset.act === 'default') {
-          await request(CFG.apiBase + '/v1/accounts/' + accountId + '/default', 'POST', {}, userHeaders());
-          await enterConsole();
+          await withBusy('正在设置默认账号…', async () => {
+            await request(CFG.apiBase + '/v1/accounts/' + accountId + '/default', 'POST', {}, userHeaders());
+            await enterConsole(false);
+            setStatus('已设为默认账号。');
+          });
         }
         if (button.dataset.act === 'logout') {
-          const result = await request(CFG.apiBase + '/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
-          if (timers[accountId]) clearInterval(timers[accountId]);
-          await enterConsole();
-          setStatus(result.loggedIn ? '即梦登录还在，退出没有完成。' : '已退出这个即梦账号。其他浏览器也会看到未登录。', Boolean(result.loggedIn));
+          await withBusy('正在退出即梦登录，请稍候…', async () => {
+            const result = await request(CFG.apiBase + '/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
+            if (timers[accountId]) clearInterval(timers[accountId]);
+            await enterConsole(false);
+            setStatus(result.loggedIn ? '即梦登录还在，退出没有完成。' : '已退出这个即梦账号。其他浏览器也会看到未登录。', Boolean(result.loggedIn));
+          });
         }
       } catch (err) {
         setStatus(err.message, true);
@@ -387,7 +432,7 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
     };
 
     if (apiKey) {
-      enterConsole().catch(() => {
+      withBusy('正在读取即梦登录状态和积分，请稍候…', () => enterConsole(false)).catch(() => {
         sessionStorage.removeItem('dreaminaApiKey');
         apiKey = '';
         resetHome();

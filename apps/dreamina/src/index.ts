@@ -158,7 +158,23 @@ function requireAccount(user: UserRecord, accountId?: string): AccountRecord {
   return account;
 }
 
-async function accountView(user: UserRecord, account: AccountRecord) {
+const accountViewCache = new Map<string, { at: number; value: Awaited<ReturnType<typeof readAccountView>> }>();
+const ACCOUNT_VIEW_TTL_MS = 20_000;
+
+function forgetAccountView(accountId: string): void {
+  accountViewCache.delete(accountId);
+}
+
+async function accountView(user: UserRecord, account: AccountRecord, fresh = false) {
+  const cached = accountViewCache.get(account.id);
+  const value = !fresh && cached && Date.now() - cached.at < ACCOUNT_VIEW_TTL_MS
+    ? cached.value
+    : await readAccountView(user, account);
+  if (value !== cached?.value) accountViewCache.set(account.id, { at: Date.now(), value });
+  return { ...value, name: account.name, isDefault: account.isDefault };
+}
+
+async function readAccountView(user: UserRecord, account: AccountRecord) {
   const session = loginSessions.get(account.id);
   return withAccount(user, account, async () => {
     const auth = await authStatus();
@@ -547,6 +563,7 @@ async function finishConnect(session: ConnectSession): Promise<void> {
     await bindConnect(session);
     session.status = 'logged_in';
     session.error = undefined;
+    if (session.accountId) forgetAccountView(session.accountId);
   } catch (err) {
     session.status = 'failed';
     session.error = err instanceof Error ? err.message : String(err);
@@ -604,6 +621,7 @@ async function finishLogin(user: UserRecord, account: AccountRecord, session: Lo
     session.error = err instanceof Error ? err.message : String(err);
   } finally {
     session.deviceCode = undefined;
+    forgetAccountView(account.id);
   }
 }
 
@@ -764,29 +782,29 @@ app.post(`${paths.connect}/exchange`, async (request, reply) => {
 
 app.get(`${paths.adminApi}/users`, async () => ({ items: users.list() }));
 
-app.get(`${paths.adminApi}/overview`, async () => {
-  const items = [];
-  for (const user of users.list()) {
+app.get(`${paths.adminApi}/overview`, async (request) => {
+  const fresh = String((request.query as { refresh?: string }).refresh || '') === '1';
+  const items = await Promise.all(users.list().map(async (user) => {
     const record = users.get(user.id);
-    const accountItems = [];
+    let accountItems: unknown[] = [];
     if (record) {
       await accounts.ensureDefault(record);
-      for (const account of accounts.listByUser(user.id)) {
+      accountItems = await Promise.all(accounts.listByUser(user.id).map(async (account) => {
         try {
-          accountItems.push(await accountView(record, account));
+          return await accountView(record, account, fresh);
         } catch (err) {
-          accountItems.push({
+          return {
             id: account.id,
             name: account.name,
             isDefault: account.isDefault,
             loggedIn: false,
             error: err instanceof Error ? err.message : '读取登录状态失败',
-          });
+          };
         }
-      }
+      }));
     }
-    items.push({ ...user, accounts: accountItems });
-  }
+    return { ...user, accounts: accountItems };
+  }));
   return { items };
 });
 
@@ -860,6 +878,7 @@ async function requireOwnedAccount(user: UserRecord, accountId?: string): Promis
 }
 
 async function logoutAccount(user: UserRecord, account: AccountRecord) {
+  forgetAccountView(account.id);
   await withAccount(user, account, () => logoutCli());
   loginSessions.delete(account.id);
   let auth = await withAccount(user, account, () => authStatus());
@@ -900,6 +919,7 @@ async function startAccountLogin(user: UserRecord, account: AccountRecord) {
       deviceCode: started.deviceCode,
     };
     loginSessions.set(account.id, session);
+    forgetAccountView(account.id);
     void finishLogin(user, account, session);
     return publicLogin(session, false);
   });
@@ -914,10 +934,8 @@ async function readAccountLogin(user: UserRecord, account: AccountRecord) {
 app.get(route('/v1/accounts'), async (request) => {
   const user = currentUser(request);
   await accounts.ensureDefault(user);
-  const items = [];
-  for (const account of accounts.listByUser(user.id)) {
-    items.push(await accountView(user, account));
-  }
+  const fresh = String((request.query as { refresh?: string }).refresh || '') === '1';
+  const items = await Promise.all(accounts.listByUser(user.id).map((account) => accountView(user, account, fresh)));
   return { items };
 });
 

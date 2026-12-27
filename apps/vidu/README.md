@@ -6,7 +6,8 @@ Vidu 官方 CLI 没有设备登录，账号通过官方 `VIDU_TOKEN` 绑定。�
 
 和即梦一起部署时，对外地址是：
 
-- 文档：`http://127.0.0.1:3010/vidu/docs`
+- 文档和模型列表：`http://127.0.0.1:3010/vidu/docs`
+- 模型接口：`GET /vidu/v1/models?type=video`，不需要 API Key
 - 绑定：`http://127.0.0.1:3010/vidu/login`
 - 管理：`http://127.0.0.1:3010/vidu/admin`
 - 接口：`http://127.0.0.1:3010/vidu/v1/...`

@@ -123,7 +123,7 @@ function landing() {
 <body>
   <main>
     <h1>生成服务</h1>
-    <p>即梦和 Vidu 共用这一个地址。即梦接口保持原来的路径，Vidu 接口在 <code>/vidu</code> 下面。</p>
+    <p>即梦和 Vidu 共用这一个地址。即梦接口保持原来的路径，Vidu 接口在 <code>/vidu</code> 下面。登录、绑定和管理页在查询官方状态时需要几秒，页面上会显示进度提示。</p>
     <section class="card">
       <strong>即梦</strong>
       <p><a href="${dreaminaDocs}">文档</a><a href="${dreaminaLogin}">登录</a><a href="${dreaminaAdmin}">管理</a></p>

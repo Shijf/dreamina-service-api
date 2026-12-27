@@ -111,7 +111,23 @@ async function persistJob(job: JobRecord): Promise<void> {
   await saveJob(job);
 }
 
-async function accountView(account: AccountRecord) {
+const accountViewCache = new Map<string, { at: number; value: Awaited<ReturnType<typeof readAccountView>> }>();
+const ACCOUNT_VIEW_TTL_MS = 20_000;
+
+function forgetAccountView(accountId: string): void {
+  accountViewCache.delete(accountId);
+}
+
+async function accountView(account: AccountRecord, fresh = false) {
+  const cached = accountViewCache.get(account.id);
+  const value = !fresh && cached && Date.now() - cached.at < ACCOUNT_VIEW_TTL_MS
+    ? cached.value
+    : await readAccountView(account);
+  if (value !== cached?.value) accountViewCache.set(account.id, { at: Date.now(), value });
+  return { ...value, name: account.name, isDefault: account.isDefault };
+}
+
+async function readAccountView(account: AccountRecord) {
   let credits = account.credits || null;
   let bound = Boolean(account.tokenCipher);
   let error: string | undefined;
@@ -151,6 +167,7 @@ async function bindAccount(account: AccountRecord, token: string): Promise<void>
   account.tokenFingerprint = fingerprint;
   account.credits = status.credits;
   await accounts.save(account);
+  forgetAccountView(account.id);
 }
 
 async function unbindAccount(account: AccountRecord): Promise<void> {
@@ -158,6 +175,7 @@ async function unbindAccount(account: AccountRecord): Promise<void> {
   account.tokenFingerprint = undefined;
   account.credits = undefined;
   await accounts.save(account);
+  forgetAccountView(account.id);
 }
 
 function requireAccount(user: UserRecord, accountId?: string): AccountRecord {
@@ -299,7 +317,8 @@ app.addHook('onRequest', async (request, reply) => {
     url === `${paths.docs}/` ||
     url === paths.admin ||
     url === paths.connect ||
-    url.startsWith(`${paths.connect}/`)
+    url.startsWith(`${paths.connect}/`) ||
+    url === route('/v1/models')
   ) {
     return;
   }
@@ -365,17 +384,17 @@ app.post(`${paths.connect}/bind`, async (request, reply) => {
   });
 });
 
-app.get(`${paths.adminApi}/overview`, async () => {
-  const items = [];
-  for (const user of users.list()) {
+app.get(`${paths.adminApi}/overview`, async (request) => {
+  const fresh = String((request.query as { refresh?: string }).refresh || '') === '1';
+  const items = await Promise.all(users.list().map(async (user) => {
     const record = users.get(user.id);
-    const accountItems = [];
+    let accountItems: unknown[] = [];
     if (record) {
       await accounts.ensureDefault(record);
-      for (const account of accounts.listByUser(user.id)) accountItems.push(await accountView(account));
+      accountItems = await Promise.all(accounts.listByUser(user.id).map((account) => accountView(account, fresh)));
     }
-    items.push({ ...user, accounts: accountItems });
-  }
+    return { ...user, accounts: accountItems };
+  }));
   return { items };
 });
 
@@ -426,8 +445,8 @@ app.post(`${paths.adminApi}/users/:id/accounts/:accountId/unbind`, async (reques
 app.get(route('/v1/accounts'), async (request) => {
   const user = currentUser(request);
   await accounts.ensureDefault(user);
-  const items = [];
-  for (const account of accounts.listByUser(user.id)) items.push(await accountView(account));
+  const fresh = String((request.query as { refresh?: string }).refresh || '') === '1';
+  const items = await Promise.all(accounts.listByUser(user.id).map((account) => accountView(account, fresh)));
   return { items };
 });
 

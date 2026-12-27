@@ -115,7 +115,9 @@ function renderMarkdown(markdown: string): { html: string; toc: Array<{ id: stri
 
 export async function renderDocsPage(paths: ServicePaths): Promise<string> {
   const source = await fs.readFile(docsFile, 'utf8');
-  const prefixed = paths.base ? source.replaceAll('/v1/', `${paths.base}/v1/`) : source;
+  const publicPort = process.env.GATEWAY_PORT || process.env.DREAMINA_SERVICE_PORT || '3010';
+  const localized = paths.base ? source.replaceAll('http://127.0.0.1:3011', `http://127.0.0.1:${publicPort}`) : source;
+  const prefixed = paths.base ? localized.replaceAll('/v1/', `${paths.base}/v1/`) : localized;
   const markdown = prefixed
     .replaceAll(`${paths.base}/v1/admin`, paths.adminApi)
     .replaceAll(`${paths.base}/v1/connect`, paths.connect)
