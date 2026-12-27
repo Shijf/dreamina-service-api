@@ -1,11 +1,26 @@
 import { envValue } from './env.js';
 
 export interface ServicePaths {
+  base: string;
   login: string;
   docs: string;
   admin: string;
   adminApi: string;
   connect: string;
+}
+
+export function loadBasePath(name: string): string {
+  const raw = envValue(name);
+  if (!raw || raw === '/') return '';
+  const value = raw.endsWith('/') ? raw.slice(0, -1) : raw;
+  if (!/^\/[A-Za-z0-9_-]+$/.test(value)) {
+    throw new Error(`${name} 必须留空，或写成 / 开头的单段路径`);
+  }
+  return value;
+}
+
+export function withBase(base: string, route: string): string {
+  return base ? `${base}${route}` : route;
 }
 
 const PATH_PATTERN = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+$/;
@@ -23,14 +38,31 @@ function normalizePath(name: string, fallback: string): string {
 }
 
 export function loadPaths(): ServicePaths {
-  const paths: ServicePaths = {
+  const base = loadBasePath('DREAMINA_BASE_PATH');
+  const local = {
     login: normalizePath('DREAMINA_LOGIN_PATH', '/login'),
     docs: normalizePath('DREAMINA_DOCS_PATH', '/docs'),
     admin: normalizePath('DREAMINA_ADMIN_PATH', '/admin'),
     adminApi: normalizePath('DREAMINA_ADMIN_API_PATH', '/v1/admin'),
     connect: normalizePath('DREAMINA_CONNECT_PATH', '/v1/connect'),
   };
-  const entries = Object.entries(paths);
+  const reserved = envValue('DREAMINA_RESERVED_PREFIX');
+  if (reserved) {
+    for (const [name, value] of Object.entries(local)) {
+      if (value === reserved || value.startsWith(`${reserved}/`)) {
+        throw new Error(`${name} 不能占用 ${reserved}`);
+      }
+    }
+  }
+  const paths: ServicePaths = {
+    base,
+    login: withBase(base, local.login),
+    docs: withBase(base, local.docs),
+    admin: withBase(base, local.admin),
+    adminApi: withBase(base, local.adminApi),
+    connect: withBase(base, local.connect),
+  };
+  const entries = Object.entries(paths).filter(([name]) => name !== 'base');
   for (let i = 0; i < entries.length; i++) {
     for (let j = i + 1; j < entries.length; j++) {
       const [leftName, left] = entries[i]!;

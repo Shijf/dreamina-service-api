@@ -1,0 +1,33 @@
+services:
+  vidu:
+    build:
+      context: ../..
+      dockerfile: apps/vidu/Dockerfile
+    image: vidu-service-api:local
+    restart: unless-stopped
+    ports:
+      - "${VIDU_SERVICE_PORT:-3011}:3011"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      VIDU_DATA_DIR: /data
+      VIDU_SERVICE_HOST: 0.0.0.0
+      VIDU_SERVICE_PORT: "3011"
+      VIDU_CLI_BIN: /app/apps/vidu/node_modules/.bin/vidu-cli
+      VIDU_BASE_URL: ${VIDU_BASE_URL:-https://service.vidu.cn}
+      VIDU_ADMIN_TOKEN: ${VIDU_ADMIN_TOKEN:-}
+      VIDU_SERVICE_TOKEN: ${VIDU_SERVICE_TOKEN:-}
+      VIDU_CREDIT_CEILING: ${VIDU_CREDIT_CEILING:-}
+      VIDU_MAX_CONCURRENCY: ${VIDU_MAX_CONCURRENCY:-2}
+    volumes:
+      - vidu-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3011/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+
+volumes:
+  vidu-data:

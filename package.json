@@ -1,25 +1,14 @@
 {
-  "name": "dreamina-service",
+  "name": "cli-services",
   "version": "0.1.0",
   "private": true,
   "packageManager": "pnpm@9.15.0",
-  "type": "module",
   "scripts": {
-    "dev": "tsx watch --disable-warning=ExperimentalWarning src/index.ts",
-    "build": "tsc -p tsconfig.json",
-    "start": "node dist/index.js"
-  },
-  "dependencies": {
-    "@fastify/cors": "^10.0.2",
-    "@fastify/multipart": "^9.0.3",
-    "dotenv": "^16.4.7",
-    "fastify": "^5.2.1",
-    "mysql2": "^3.27.0",
-    "zod": "^3.24.2"
-  },
-  "devDependencies": {
-    "@types/node": "^22.13.4",
-    "tsx": "^4.19.3",
-    "typescript": "^5.7.3"
+    "dev": "pnpm build && node apps/gateway/start.mjs",
+    "dev:dreamina": "pnpm --filter dreamina-service dev",
+    "dev:vidu": "pnpm --filter vidu-service dev",
+    "build": "pnpm -r build",
+    "build:dreamina": "pnpm --filter dreamina-service build",
+    "build:vidu": "pnpm --filter vidu-service build"
   }
 }

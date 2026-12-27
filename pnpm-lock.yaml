@@ -6,7 +6,9 @@ settings:
 
 importers:
 
-  .:
+  .: {}
+
+  apps/dreamina:
     dependencies:
       '@fastify/cors':
         specifier: ^10.0.2
@@ -23,6 +25,42 @@ importers:
       mysql2:
         specifier: ^3.27.0
         version: 3.27.0(@types/node@22.20.8)
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: ^22.13.4
+        version: 22.20.8
+      tsx:
+        specifier: ^4.19.3
+        version: 4.23.16
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+
+  apps/gateway: {}
+
+  apps/vidu:
+    dependencies:
+      '@fastify/cors':
+        specifier: ^10.0.2
+        version: 10.1.0
+      '@fastify/multipart':
+        specifier: ^9.0.3
+        version: 9.4.0
+      dotenv:
+        specifier: ^16.4.7
+        version: 16.6.1
+      fastify:
+        specifier: ^5.2.1
+        version: 5.12.10
+      mysql2:
+        specifier: ^3.27.0
+        version: 3.27.0(@types/node@22.20.8)
+      vidu-cli:
+        specifier: 0.2.48
+        version: 0.2.48
       zod:
         specifier: ^3.24.2
         version: 3.25.76
@@ -443,6 +481,11 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
+  vidu-cli@0.2.48:
+    resolution: {integrity: sha512-Hdc1hbeSRwiY+6tOhE+sieHyTUe9OoYgo90ZWxG3857fO/BHDvcIrn1kJiPzIT71vl9m4hlzzUKOrzOxvyCtIA==}
+    engines: {node: '>=14'}
+    hasBin: true
+
   zod@3.25.76:
     resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
 
@@ -801,5 +844,7 @@ snapshots:
   typescript@5.9.3: {}
 
   undici-types@6.21.0: {}
+
+  vidu-cli@0.2.48: {}
 
   zod@3.25.76: {}

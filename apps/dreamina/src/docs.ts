@@ -141,9 +141,11 @@ export function renderMarkdown(markdown: string): { html: string; toc: Array<{ i
 }
 
 export async function renderDocsPage(paths: ServicePaths): Promise<string> {
-  const markdown = (await fs.readFile(docsFile, 'utf8'))
-    .replaceAll('/v1/admin', paths.adminApi)
-    .replaceAll('/v1/connect', paths.connect)
+  const source = await fs.readFile(docsFile, 'utf8');
+  const prefixed = paths.base ? source.replaceAll('/v1/', `${paths.base}/v1/`) : source;
+  const markdown = prefixed
+    .replaceAll(`${paths.base}/v1/admin`, paths.adminApi)
+    .replaceAll(`${paths.base}/v1/connect`, paths.connect)
     .replaceAll('/login', paths.login)
     .replaceAll('/docs', paths.docs)
     .replace(/(^|[^A-Za-z0-9_/-])\/admin(?![A-Za-z0-9_/-])/g, `$1${paths.admin}`);

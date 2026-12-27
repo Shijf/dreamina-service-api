@@ -16,9 +16,11 @@ services:
       retries: 20
       start_period: 20s
 
-  dreamina:
-    build: .
-    image: dreamina-service-api:local
+  cli:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: cli-services:local
     restart: unless-stopped
     depends_on:
       mysql:
@@ -26,18 +28,28 @@ services:
     expose:
       - "3010"
     env_file:
-      - path: .env
+      - path: apps/dreamina/.env
+        required: false
+      - path: apps/vidu/.env
         required: false
     environment:
       DREAMINA_DATA_DIR: /data
-      DREAMINA_SERVICE_HOST: 0.0.0.0
-      DREAMINA_SERVICE_PORT: "3010"
+      VIDU_DATA_DIR: /data/vidu
+      GATEWAY_HOST: 0.0.0.0
+      GATEWAY_PORT: "3010"
       DREAMINA_CANVAS_BIN: /usr/local/bin/dreamina-canvas
+      VIDU_CLI_BIN: /app/apps/vidu/node_modules/.bin/vidu-cli
+      VIDU_BASE_PATH: /vidu
       HOME: /data/home
       DREAMINA_ADMIN_TOKEN: ${DREAMINA_ADMIN_TOKEN:-}
       DREAMINA_SERVICE_TOKEN: ${DREAMINA_SERVICE_TOKEN:-}
       DREAMINA_CREDIT_CEILING: ${DREAMINA_CREDIT_CEILING:-}
       DREAMINA_MAX_CONCURRENCY: ${DREAMINA_MAX_CONCURRENCY:-2}
+      VIDU_ADMIN_TOKEN: ${VIDU_ADMIN_TOKEN:-}
+      VIDU_SERVICE_TOKEN: ${VIDU_SERVICE_TOKEN:-}
+      VIDU_CREDIT_CEILING: ${VIDU_CREDIT_CEILING:-}
+      VIDU_MAX_CONCURRENCY: ${VIDU_MAX_CONCURRENCY:-2}
+      VIDU_BASE_URL: ${VIDU_BASE_URL:-https://service.vidu.cn}
       DREAMINA_MYSQL_HOST: ${DREAMINA_MYSQL_HOST:-mysql}
       DREAMINA_MYSQL_PORT: ${DREAMINA_MYSQL_PORT:-3306}
       DREAMINA_MYSQL_USER: ${DREAMINA_MYSQL_USER:-dreamina}

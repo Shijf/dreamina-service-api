@@ -38,12 +38,13 @@ import { renderDocsPage } from './docs.js';
 import { loginPage } from './login-page.js';
 import { adminPage } from './admin-page.js';
 import { envValue } from './env.js';
-import { allowedReturnUrl, loadPaths } from './paths.js';
+import { allowedReturnUrl, loadPaths, withBase } from './paths.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
 const paths = loadPaths();
+const route = (value: string) => withBase(paths.base, value);
 const dataDir = path.resolve(envValue('DREAMINA_DATA_DIR') || path.resolve(__dirname, '../.data'));
 const jobs = new Map<string, JobRecord>();
 const assets = new Map<string, StoredAsset>();
@@ -197,7 +198,7 @@ function publicJob(job: JobRecord) {
       index: file.index,
       contentType: file.contentType,
       resourceId: file.resourceId,
-      url: `/v1/generations/${job.id}/files/${file.index}`,
+      url: route(`/v1/generations/${job.id}/files/${file.index}`),
     })),
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
@@ -626,7 +627,10 @@ app.addHook('onRequest', async (request, reply) => {
   const url = request.url.split('?')[0] || '';
   if (
     url === '/health' ||
+    url === route('/health') ||
     url === '/' ||
+    url === paths.base ||
+    url === `${paths.base}/` ||
     url === '/favicon.ico' ||
     url === paths.login ||
     url === paths.docs ||
@@ -646,7 +650,7 @@ app.addHook('onRequest', async (request, reply) => {
   }
   const user = users.findByApiKey(token);
   if (!user) {
-    if (!url.startsWith('/v1/')) return reply.status(404).send({ error: '页面不存在' });
+    if (!url.startsWith(route('/v1/'))) return reply.status(404).send({ error: '页面不存在' });
     return reply.status(401).send({ error: '缺少或错误的 API Key' });
   }
   (request as { user?: UserRecord }).user = user;
@@ -657,16 +661,18 @@ function currentUser(request: unknown): UserRecord {
 }
 
 app.get('/health', async () => ({ ok: true, service: 'dreamina', db: dbDriver() }));
+if (paths.base) app.get(route('/health'), async () => ({ ok: true, service: 'dreamina', db: dbDriver() }));
 app.get(paths.login, async (request, reply) => {
   const rawReturn = String((request.query as { return_url?: string }).return_url || '').trim();
   const returnUrl = rawReturn ? allowedReturnUrl(rawReturn) : '';
   if (rawReturn && !returnUrl) {
     return reply.status(400).type('text/html; charset=utf-8').send('<p>回跳地址不在允许列表里。</p>');
   }
-  return reply.type('text/html; charset=utf-8').send(loginPage({ docsPath: paths.docs, connectPath: paths.connect, returnUrl: returnUrl || '' }));
+  return reply.type('text/html; charset=utf-8').send(loginPage({ docsPath: paths.docs, connectPath: paths.connect, returnUrl: returnUrl || '', apiBase: paths.base }));
 });
 app.get(paths.admin, async (_request, reply) => reply.type('text/html; charset=utf-8').send(adminPage(paths.adminApi)));
-app.get('/', async (_request, reply) => reply.redirect(paths.docs));
+app.get(paths.base || '/', async (_request, reply) => reply.redirect(paths.docs));
+if (paths.base) app.get(`${paths.base}/`, async (_request, reply) => reply.redirect(paths.docs));
 app.get(paths.docs, async (_request, reply) => reply.type('text/html; charset=utf-8').send(await renderDocsPage(paths)));
 app.get(`${paths.docs}/`, async (_request, reply) => reply.redirect(paths.docs));
 app.get('/favicon.ico', async (_request, reply) => reply.status(204).send());
@@ -888,7 +894,7 @@ async function readAccountLogin(user: UserRecord, account: AccountRecord) {
   return publicLogin(loginSessions.get(account.id), false);
 }
 
-app.get('/v1/accounts', async (request) => {
+app.get(route('/v1/accounts'), async (request) => {
   const user = currentUser(request);
   await accounts.ensureDefault(user);
   const items = [];
@@ -898,7 +904,7 @@ app.get('/v1/accounts', async (request) => {
   return { items };
 });
 
-app.post('/v1/accounts', async (request, reply) => {
+app.post(route('/v1/accounts'), async (request, reply) => {
   const user = currentUser(request);
   const body = z.object({ name: z.string().min(1) }).parse(request.body);
   await accounts.ensureDefault(user);
@@ -906,26 +912,26 @@ app.post('/v1/accounts', async (request, reply) => {
   return reply.status(201).send(await accountView(user, account));
 });
 
-app.post('/v1/accounts/:id/default', async (request, reply) => {
+app.post(route('/v1/accounts/:id/default'), async (request, reply) => {
   const user = currentUser(request);
   const account = await accounts.setDefault(user.id, (request.params as { id: string }).id);
   if (!account) return reply.status(404).send({ error: '即梦账号不存在' });
   return accountView(user, account);
 });
 
-app.post('/v1/accounts/:id/login', async (request) => {
+app.post(route('/v1/accounts/:id/login'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
   return startAccountLogin(user, account);
 });
 
-app.get('/v1/accounts/:id/login', async (request) => {
+app.get(route('/v1/accounts/:id/login'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
   return readAccountLogin(user, account);
 });
 
-app.post('/v1/accounts/:id/logout', async (request) => {
+app.post(route('/v1/accounts/:id/logout'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
   await withAccount(user, account, () => logoutCli());
@@ -934,7 +940,7 @@ app.post('/v1/accounts/:id/logout', async (request) => {
   return { ok: true, loggedIn: auth.loggedIn };
 });
 
-app.get('/v1/status', async (request) => {
+app.get(route('/v1/status'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, requestAccountId(request));
   return withAccount(user, account, async () => {
@@ -955,19 +961,19 @@ app.get('/v1/status', async (request) => {
   });
 });
 
-app.post('/v1/auth/login', async (request) => {
+app.post(route('/v1/auth/login'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, requestAccountId(request));
   return startAccountLogin(user, account);
 });
 
-app.get('/v1/auth/login', async (request) => {
+app.get(route('/v1/auth/login'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, requestAccountId(request));
   return readAccountLogin(user, account);
 });
 
-app.post('/v1/auth/logout', async (request) => {
+app.post(route('/v1/auth/logout'), async (request) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, requestAccountId(request));
   await withAccount(user, account, () => logoutCli());
@@ -976,7 +982,7 @@ app.post('/v1/auth/logout', async (request) => {
   return { ok: true, loggedIn: auth.loggedIn };
 });
 
-app.get('/v1/models', async (request, reply) => {
+app.get(route('/v1/models'), async (request, reply) => {
   const user = currentUser(request);
   const query = request.query as { type?: string; accountId?: string };
   const type = query.type;
@@ -987,14 +993,14 @@ app.get('/v1/models', async (request, reply) => {
   return withAccount(user, account, async () => ({ accountId: account.id, items: await listModels(type) }));
 });
 
-app.get('/v1/voices', async (request) => {
+app.get(route('/v1/voices'), async (request) => {
   const user = currentUser(request);
   const query = request.query as { model?: string; accountId?: string };
   const account = await requireOwnedAccount(user, query.accountId);
   return withAccount(user, account, async () => ({ accountId: account.id, items: await listVoices(query.model) }));
 });
 
-app.post('/v1/assets', async (request, reply) => {
+app.post(route('/v1/assets'), async (request, reply) => {
   const user = currentUser(request);
   const account = await requireOwnedAccount(user, requestAccountId(request));
   return withAccount(user, account, async () => {
@@ -1037,7 +1043,7 @@ app.post('/v1/assets', async (request, reply) => {
   });
 });
 
-app.post('/v1/generations', async (request, reply) => {
+app.post(route('/v1/generations'), async (request, reply) => {
   const user = currentUser(request);
   const body = generationSchema.parse(request.body);
   const ceiling = body.creditCeiling || defaultCeiling();
@@ -1091,14 +1097,14 @@ app.post('/v1/generations', async (request, reply) => {
   return reply.status(202).send(publicJob(job));
 });
 
-app.get('/v1/generations/:id', async (request, reply) => {
+app.get(route('/v1/generations/:id'), async (request, reply) => {
   const user = currentUser(request);
   const job = jobs.get((request.params as { id: string }).id);
   if (!job || job.userId !== user.id) return reply.status(404).send({ error: '任务不存在' });
   return publicJob(job);
 });
 
-app.get('/v1/generations/:id/files/:index', async (request, reply) => {
+app.get(route('/v1/generations/:id/files/:index'), async (request, reply) => {
   const user = currentUser(request);
   const params = request.params as { id: string; index: string };
   const job = jobs.get(params.id);
