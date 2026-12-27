@@ -1,6 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { loadUsers, saveUser } from './db.js';
 
 export interface UserRecord {
   id: string;
@@ -49,24 +48,10 @@ export function publicUser(user: UserRecord): PublicUser {
 
 export class UserStore {
   private users = new Map<string, UserRecord>();
-  private file: string;
-
-  constructor(dataDir: string) {
-    this.file = path.join(dataDir, 'users.json');
-  }
 
   async load(): Promise<void> {
-    try {
-      const saved = JSON.parse(await fs.readFile(this.file, 'utf8')) as UserRecord[];
-      for (const user of saved) this.users.set(user.id, user);
-    } catch {
-      // 首次启动还没有用户
-    }
-  }
-
-  async persist(): Promise<void> {
-    await fs.mkdir(path.dirname(this.file), { recursive: true });
-    await fs.writeFile(this.file, JSON.stringify(Array.from(this.users.values()), null, 2));
+    this.users.clear();
+    for (const user of await loadUsers()) this.users.set(user.id, user);
   }
 
   list(): PublicUser[] {
@@ -97,7 +82,7 @@ export class UserStore {
       createdAt: new Date().toISOString(),
     };
     this.users.set(user.id, user);
-    await this.persist();
+    await saveUser(user);
     return { user, apiKey };
   }
 
@@ -108,7 +93,7 @@ export class UserStore {
       existing.apiKeyPrefix = apiKey.slice(0, 10);
       existing.disabled = false;
       existing.name = name;
-      await this.persist();
+      await saveUser(existing);
       return existing;
     }
     const created = await this.create(name, apiKey, profile);
@@ -121,7 +106,7 @@ export class UserStore {
     const apiKey = createApiKey();
     user.apiKeyHash = hashKey(apiKey);
     user.apiKeyPrefix = apiKey.slice(0, 10);
-    await this.persist();
+    await saveUser(user);
     return { user, apiKey };
   }
 
@@ -129,7 +114,7 @@ export class UserStore {
     const user = this.users.get(id);
     if (!user) return null;
     user.disabled = true;
-    await this.persist();
+    await saveUser(user);
     return user;
   }
 }

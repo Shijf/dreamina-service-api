@@ -33,6 +33,7 @@ import {
 import { GenerationQueue } from './queue.js';
 import { AccountStore, type AccountRecord } from './accounts.js';
 import { UserStore, adminTokenMatches, type UserRecord } from './users.js';
+import { dbDriver, loadAssets, loadJobs, migrateLegacyFiles, openDatabase, saveAsset, saveJob } from './db.js';
 import { renderDocsPage } from './docs.js';
 import { loginPage } from './login-page.js';
 import { envValue } from './env.js';
@@ -43,8 +44,8 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 const dataDir = path.resolve(envValue('DREAMINA_DATA_DIR') || path.resolve(__dirname, '../.data'));
 const jobs = new Map<string, JobRecord>();
 const assets = new Map<string, StoredAsset>();
-const users = new UserStore(dataDir);
-const accounts = new AccountStore(dataDir);
+const users = new UserStore();
+const accounts = new AccountStore();
 const queue = new GenerationQueue(Math.max(1, Number(envValue('DREAMINA_MAX_CONCURRENCY') || 2) || 2));
 
 interface LoginSession {
@@ -186,42 +187,35 @@ function publicLogin(session: LoginSession | undefined, loggedIn: boolean) {
 async function persistJob(job: JobRecord): Promise<void> {
   job.updatedAt = new Date().toISOString();
   jobs.set(job.id, job);
-  await fs.mkdir(path.join(dataDir, 'jobs'), { recursive: true });
-  await fs.writeFile(path.join(dataDir, 'jobs', `${job.id}.json`), JSON.stringify(job, null, 2));
+  await saveJob(job);
 }
 
 async function loadPersisted(): Promise<void> {
   await fs.mkdir(dataDir, { recursive: true });
+  const selected = await openDatabase(dataDir);
+  await migrateLegacyFiles(dataDir);
   await users.load();
   await accounts.load();
   for (const user of users.list()) {
     const record = users.get(user.id);
     if (record) await accounts.ensureDefault(record);
   }
-  const jobDir = path.join(dataDir, 'jobs');
-  await fs.mkdir(jobDir, { recursive: true });
-  for (const name of await fs.readdir(jobDir)) {
-    if (!name.endsWith('.json')) continue;
-    const job = JSON.parse(await fs.readFile(path.join(jobDir, name), 'utf8')) as JobRecord;
+  for (const job of await loadJobs()) {
     if (!job.userId) job.userId = 'default';
     if (!job.accountId) job.accountId = accounts.defaultFor(job.userId)?.id;
     jobs.set(job.id, job);
   }
-  const assetFile = path.join(dataDir, 'assets.json');
-  try {
-    const saved = JSON.parse(await fs.readFile(assetFile, 'utf8')) as StoredAsset[];
-    for (const asset of saved) {
-      if (!asset.userId) asset.userId = 'default';
-      if (!asset.accountId) asset.accountId = accounts.defaultFor(asset.userId)?.id;
-      assets.set(asset.assetId, asset);
-    }
-  } catch {
-    // 首次启动还没有素材记录
+  for (const asset of await loadAssets()) {
+    if (!asset.userId) asset.userId = 'default';
+    if (!asset.accountId) asset.accountId = accounts.defaultFor(asset.userId)?.id;
+    assets.set(asset.assetId, asset);
   }
+  console.log(`业务数据使用 ${selected === 'mysql' ? 'MySQL' : 'SQLite'}`);
 }
 
-async function persistAssets(): Promise<void> {
-  await fs.writeFile(path.join(dataDir, 'assets.json'), JSON.stringify(Array.from(assets.values()), null, 2));
+async function persistAsset(asset: StoredAsset): Promise<void> {
+  assets.set(asset.assetId, asset);
+  await saveAsset(asset);
 }
 
 function userAssets(userId: string, accountId: string): Map<string, StoredAsset> {
@@ -407,7 +401,7 @@ function currentUser(request: unknown): UserRecord {
   return (request as { user: UserRecord }).user;
 }
 
-app.get('/health', async () => ({ ok: true, service: 'dreamina' }));
+app.get('/health', async () => ({ ok: true, service: 'dreamina', db: dbDriver() }));
 app.get('/login', async (_request, reply) => reply.type('text/html; charset=utf-8').send(loginPage));
 app.get('/', async (_request, reply) => reply.redirect('/docs'));
 app.get('/docs', async (_request, reply) => reply.type('text/html; charset=utf-8').send(await renderDocsPage()));
@@ -638,8 +632,7 @@ app.post('/v1/assets', async (request, reply) => {
 
     const resourceId = await uploadFile(projectId, filePath, name);
     const asset: StoredAsset = { assetId, userId: user.id, accountId: account.id, resourceId, projectId, mediaType, filePath };
-    assets.set(assetId, asset);
-    await persistAssets();
+    await persistAsset(asset);
     return reply.status(201).send({ assetId, accountId: account.id, resourceId, projectId, mediaType });
   });
 });
@@ -718,5 +711,6 @@ app.get('/v1/generations/:id/files/:index', async (request, reply) => {
 await resumeJobs();
 const port = Number(envValue('DREAMINA_SERVICE_PORT') || 3010);
 const host = envValue('DREAMINA_SERVICE_HOST') || '0.0.0.0';
+app.log.info(`业务数据使用 ${dbDriver() === 'mysql' ? 'MySQL' : 'SQLite'}`);
 app.log.info(`管理令牌保存在 ${path.join(dataDir, 'admin.token')}，或使用环境变量 DREAMINA_ADMIN_TOKEN`);
 await app.listen({ port, host });

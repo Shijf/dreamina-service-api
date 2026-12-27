@@ -32,4 +32,4 @@ RUN mkdir -p /data/home && chmod 700 /data /data/home
 
 EXPOSE 3010
 VOLUME ["/data"]
-CMD ["node", "dist/index.js"]
+CMD ["node", "--disable-warning=ExperimentalWarning", "dist/index.js"]

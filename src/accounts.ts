@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { loadAccounts, saveAccount } from './db.js';
 import type { UserRecord } from './users.js';
 
 export interface AccountRecord {
@@ -14,24 +13,10 @@ export interface AccountRecord {
 
 export class AccountStore {
   private accounts = new Map<string, AccountRecord>();
-  private file: string;
-
-  constructor(dataDir: string) {
-    this.file = path.join(dataDir, 'accounts.json');
-  }
 
   async load(): Promise<void> {
-    try {
-      const saved = JSON.parse(await fs.readFile(this.file, 'utf8')) as AccountRecord[];
-      for (const account of saved) this.accounts.set(account.id, account);
-    } catch {
-      // 首次启动还没有即梦账号
-    }
-  }
-
-  async persist(): Promise<void> {
-    await fs.mkdir(path.dirname(this.file), { recursive: true });
-    await fs.writeFile(this.file, JSON.stringify(Array.from(this.accounts.values()), null, 2));
+    this.accounts.clear();
+    for (const account of await loadAccounts()) this.accounts.set(account.id, account);
   }
 
   listByUser(userId: string): AccountRecord[] {
@@ -58,7 +43,10 @@ export class AccountStore {
   async create(user: UserRecord, name: string, profile?: string, isDefault = false): Promise<AccountRecord> {
     const id = `a${randomBytes(6).toString('hex')}`;
     if (isDefault) {
-      for (const account of this.listByUser(user.id)) account.isDefault = false;
+      for (const account of this.listByUser(user.id)) {
+        account.isDefault = false;
+        await saveAccount(account);
+      }
     }
     const account: AccountRecord = {
       id,
@@ -69,15 +57,17 @@ export class AccountStore {
       createdAt: new Date().toISOString(),
     };
     this.accounts.set(account.id, account);
-    await this.persist();
+    await saveAccount(account);
     return account;
   }
 
   async setDefault(userId: string, accountId: string): Promise<AccountRecord | null> {
     const target = this.accounts.get(accountId);
     if (!target || target.userId !== userId) return null;
-    for (const account of this.listByUser(userId)) account.isDefault = account.id === accountId;
-    await this.persist();
+    for (const account of this.listByUser(userId)) {
+      account.isDefault = account.id === accountId;
+      await saveAccount(account);
+    }
     return target;
   }
 }

@@ -12,7 +12,9 @@ cp .env.example .env
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 ```
 
-服务监听 `http://127.0.0.1:3010`。登录态、用户和任务都保存在 Docker 卷 `dreamina-data` 中。
+服务监听 `http://127.0.0.1:3010`。Compose 会同时启动 MySQL。用户、账号、任务和素材记录写入 MySQL；即梦登录态和生成文件仍保存在 Docker 卷 `dreamina-data` 中。
+
+如果没有配置 MySQL，服务会自动改用 `/data/dreamina.sqlite`，保证没有数据库服务时也能启动。
 
 ## Dokploy 一键部署
 
@@ -24,6 +26,9 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 4. 打开 Autodeploy。
 5. 在 Domains 里添加域名：Service 选 `dreamina`，Container Port 填 `3010`，打开 HTTPS。
 6. 点击 Deploy。第一次构建会安装官方即梦 CLI，需要服务器能访问 `jimeng.jianying.com`。
+7. 如果另外准备了 MySQL，把 `DREAMINA_MYSQL_HOST`、`DREAMINA_MYSQL_USER`、`DREAMINA_MYSQL_PASSWORD`、`DREAMINA_MYSQL_DATABASE` 填进 Environment。不填时服务使用数据卷里的 SQLite。
+
+Application 方式部署时，同样把数据卷挂到 `/data`。有 MySQL 就填环境变量；没有 MySQL 就不用填，服务会使用 SQLite。
 
 部署完成后：
 
@@ -118,6 +123,8 @@ Authorization: Bearer <API_KEY>
 生成需要 `creditCeiling`，或在服务环境中设置 `DREAMINA_CREDIT_CEILING`。
 
 图片、视频、首尾帧和全能参考的完整接入说明见 [docs/generation.md](docs/generation.md)。
+
+当前账号能用哪些模型、某个模型能不能做全能参考，用 `GET /v1/models?type=video` 查询。返回里某个模型的 `modes[].name` 含有 `m2v`，就表示它支持全能参考。完整区分方法见 [docs/generation.md](docs/generation.md)。
 
 图片和视频会按官方 CLI 模式提交：
 
