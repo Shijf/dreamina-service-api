@@ -1,0 +1,20 @@
+services:
+  dreamina:
+    build: .
+    image: dreamina-service-api:local
+    ports:
+      - "${DREAMINA_SERVICE_PORT:-3010}:3010"
+    env_file:
+      - .env
+    environment:
+      DREAMINA_DATA_DIR: /data
+      DREAMINA_SERVICE_HOST: 0.0.0.0
+      DREAMINA_SERVICE_PORT: "3010"
+      DREAMINA_CANVAS_BIN: /usr/local/bin/dreamina-canvas
+      HOME: /data/home
+    volumes:
+      - dreamina-data:/data
+    restart: unless-stopped
+
+volumes:
+  dreamina-data:

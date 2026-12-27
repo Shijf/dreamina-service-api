@@ -1,0 +1,69 @@
+# dreamina-service-api
+
+独立的即梦生成服务。每个调用方使用自己的 API Key。用户先完成即梦 CLI 登录，之后提交生成任务；服务会自己排队，并等待 CLI 把即梦侧的生成队列跑完。
+
+## Docker 部署
+
+```bash
+cp .env.example .env
+# 填写 DREAMINA_ADMIN_TOKEN
+docker compose up -d --build
+```
+
+服务监听 `http://127.0.0.1:3010`。登录态、用户和任务都保存在 Docker 卷 `dreamina-data` 中。
+
+## 创建用户
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/admin/users \
+  -H "Authorization: Bearer $DREAMINA_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"alice"}'
+```
+
+返回结果里的 `apiKey` 只出现一次，请交给对应调用方。
+
+## 完成 CLI 登录
+
+浏览器打开 `http://127.0.0.1:3010/login`，填入该用户的 API Key。服务会返回官方授权链接，并自行等待登录完成。
+
+也可以直接调用：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/auth/login \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+打开返回的 `verificationUriComplete`，然后轮询：
+
+```bash
+curl http://127.0.0.1:3010/v1/auth/login \
+  -H "Authorization: Bearer $API_KEY"
+```
+
+`status` 变为 `logged_in` 后即可生成。
+
+## 调用生成
+
+除 `GET /health` 和 `GET /login` 外，请求都需要：
+
+```http
+Authorization: Bearer <API_KEY>
+```
+
+也支持请求头 `X-API-Key`。
+
+- `GET /v1/status`
+- `POST /v1/auth/login`
+- `GET /v1/auth/login`
+- `POST /v1/auth/logout`
+- `GET /v1/models?type=image|video|audio`
+- `GET /v1/voices?model=seedtts3`
+- `POST /v1/assets`
+- `POST /v1/generations`
+- `GET /v1/generations/:id`
+- `GET /v1/generations/:id/files/:index`
+
+生成请求会进入队列。服务提交后由 CLI 持续 `operation wait`，直到产物完成或失败。调用方查询任务状态即可，不必自己操作 CLI。
+
+生成需要 `creditCeiling`，或在服务环境中设置 `DREAMINA_CREDIT_CEILING`。
