@@ -56,6 +56,7 @@ export function adminPage(adminApiPath: string): string {
   <script>
     const CFG = ${config};
     let token = sessionStorage.getItem('dreaminaAdminToken') || '';
+    const timers = {};
     document.getElementById('token').value = token;
 
     function setStatus(text, bad) {
@@ -91,6 +92,9 @@ export function adminPage(adminApiPath: string): string {
           '<div class="muted">积分 ' + escapeHtml(account.availableCredits || '-') +
           (account.expiresAt ? ' · 过期时间 ' + escapeHtml(account.expiresAt) : '') + '</div>';
       }
+      if (account.login && account.login.status === 'pending') {
+        return '<span class="muted">等待即梦授权</span>';
+      }
       return '<span class="bad">未登录或已过期</span>' +
         (account.expiresAt ? '<div class="muted">上次过期时间 ' + escapeHtml(account.expiresAt) + '</div>' : '');
     }
@@ -104,7 +108,13 @@ export function adminPage(adminApiPath: string): string {
             '<div class="account" data-account="' + escapeHtml(account.id) + '">' +
               '<div>' + escapeHtml(account.name) + (account.isDefault ? ' · 默认' : '') + '</div>' +
               accountText(account) +
+              (account.login && account.login.status === 'pending' && (account.login.verificationUriComplete || account.login.verificationUri)
+                ? '<p><a href="' + escapeHtml(account.login.verificationUriComplete || account.login.verificationUri) + '" target="_blank" rel="noreferrer">打开即梦授权页</a></p>'
+                : '') +
               '<div class="actions">' +
+                (account.loggedIn
+                  ? '<button data-act="relogin">重新登录即梦</button>'
+                  : '<button data-act="login">登录即梦</button>') +
                 '<button class="secondary" data-act="logout">退出即梦登录</button>' +
               '</div>' +
             '</div>'
@@ -166,8 +176,38 @@ export function adminPage(adminApiPath: string): string {
           const enabled = await call('/users/' + userId + '/enable', 'POST', {});
           showKey('启用后的新 API Key', enabled.apiKey);
         }
+        if ((button.dataset.act === 'login' || button.dataset.act === 'relogin') && accountCard) {
+          const accountId = accountCard.getAttribute('data-account');
+          if (button.dataset.act === 'relogin') {
+            await call('/users/' + userId + '/accounts/' + accountId + '/logout', 'POST', {});
+          }
+          const started = await call('/users/' + userId + '/accounts/' + accountId + '/login', 'POST', {});
+          const link = started.verificationUriComplete || started.verificationUri;
+          if (link) window.open(link, '_blank', 'noopener');
+          if (timers[accountId]) clearInterval(timers[accountId]);
+          timers[accountId] = setInterval(async () => {
+            try {
+              const status = await call('/users/' + userId + '/accounts/' + accountId + '/login', 'GET');
+              if (status.status === 'logged_in' || status.status === 'failed' || status.status === 'expired') {
+                clearInterval(timers[accountId]);
+                await refresh();
+                setStatus(status.status === 'logged_in' ? '即梦登录已完成。' : (status.error || '登录没有完成'), status.status !== 'logged_in');
+              }
+            } catch (err) {
+              setStatus(err.message, true);
+            }
+          }, 2500);
+          await refresh();
+          setStatus(link ? '请在即梦官方页面完成授权。如果页面没有打开，点账号下面的链接。' : '正在等待即梦授权。');
+          return;
+        }
         if (button.dataset.act === 'logout' && accountCard) {
-          await call('/users/' + userId + '/accounts/' + accountCard.getAttribute('data-account') + '/logout', 'POST', {});
+          const accountId = accountCard.getAttribute('data-account');
+          const result = await call('/users/' + userId + '/accounts/' + accountId + '/logout', 'POST', {});
+          if (timers[accountId]) clearInterval(timers[accountId]);
+          await refresh();
+          setStatus(result.loggedIn ? '退出没有完成，请再试一次。' : '已退出即梦登录。现在可以重新登录。', Boolean(result.loggedIn));
+          return;
         }
         await refresh();
       } catch (err) {

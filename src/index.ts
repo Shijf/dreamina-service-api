@@ -807,6 +807,22 @@ app.post(`${paths.adminApi}/users/:id/enable`, async (request, reply) => {
   return { id: enabled.user.id, disabled: false, apiKey: enabled.apiKey, apiKeyPrefix: enabled.user.apiKeyPrefix };
 });
 
+app.post(`${paths.adminApi}/users/:id/accounts/:accountId/login`, async (request, reply) => {
+  const params = request.params as { id: string; accountId: string };
+  const user = users.get(params.id);
+  const account = accounts.get(params.accountId);
+  if (!user || !account || account.userId !== user.id) return reply.status(404).send({ error: '即梦账号不存在' });
+  return startAccountLogin(user, account);
+});
+
+app.get(`${paths.adminApi}/users/:id/accounts/:accountId/login`, async (request, reply) => {
+  const params = request.params as { id: string; accountId: string };
+  const user = users.get(params.id);
+  const account = accounts.get(params.accountId);
+  if (!user || !account || account.userId !== user.id) return reply.status(404).send({ error: '即梦账号不存在' });
+  return readAccountLogin(user, account);
+});
+
 app.post(`${paths.adminApi}/users/:id/accounts/:accountId/logout`, async (request, reply) => {
   const params = request.params as { id: string; accountId: string };
   const user = users.get(params.id);
@@ -814,7 +830,8 @@ app.post(`${paths.adminApi}/users/:id/accounts/:accountId/logout`, async (reques
   if (!user || !account || account.userId !== user.id) return reply.status(404).send({ error: '即梦账号不存在' });
   await withAccount(user, account, () => logoutCli());
   loginSessions.delete(account.id);
-  return { ok: true };
+  const auth = await withAccount(user, account, () => authStatus());
+  return { ok: true, loggedIn: auth.loggedIn };
 });
 
 function requestAccountId(request: unknown): string | undefined {
@@ -913,7 +930,8 @@ app.post('/v1/accounts/:id/logout', async (request) => {
   const account = await requireOwnedAccount(user, (request.params as { id: string }).id);
   await withAccount(user, account, () => logoutCli());
   loginSessions.delete(account.id);
-  return { ok: true };
+  const auth = await withAccount(user, account, () => authStatus());
+  return { ok: true, loggedIn: auth.loggedIn };
 });
 
 app.get('/v1/status', async (request) => {
@@ -954,7 +972,8 @@ app.post('/v1/auth/logout', async (request) => {
   const account = await requireOwnedAccount(user, requestAccountId(request));
   await withAccount(user, account, () => logoutCli());
   loginSessions.delete(account.id);
-  return { ok: true };
+  const auth = await withAccount(user, account, () => authStatus());
+  return { ok: true, loggedIn: auth.loggedIn };
 });
 
 app.get('/v1/models', async (request, reply) => {

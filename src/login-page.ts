@@ -238,7 +238,9 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
           '</div>' +
           '<p>' + loginText(item) + '</p>' +
           '<div class="actions">' +
-            '<button data-act="login">登录这个账号</button>' +
+            (item.loggedIn
+              ? '<button data-act="relogin">重新登录即梦</button>'
+              : '<button data-act="login">登录这个账号</button>') +
             '<button class="secondary" data-act="default">设为默认</button>' +
             '<button class="secondary" data-act="logout">退出即梦登录</button>' +
           '</div>' +
@@ -252,9 +254,17 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
         if (data.status === 'logged_in') {
           clearInterval(timers[accountId]);
           await enterConsole();
+          setStatus('即梦登录已完成。');
           return;
         }
-        await enterConsole();
+        if (data.status === 'failed' || data.status === 'expired') {
+          clearInterval(timers[accountId]);
+          await enterConsole();
+          setStatus(data.error || '登录没有完成', true);
+          return;
+        }
+        const accounts = await request('/v1/accounts', 'GET', null, userHeaders());
+        renderAccounts(accounts.items || []);
       } catch (err) {
         setStatus(err.message, true);
       }
@@ -309,6 +319,9 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
         const data = await request('/v1/accounts', 'GET', null, userHeaders());
         const target = (data.items || []).find((item) => !item.loggedIn) || (data.items || [])[0];
         if (!target) throw new Error('没有可登录的即梦账号');
+        if (target.loggedIn) {
+          await request('/v1/accounts/' + target.id + '/logout', 'POST', {}, userHeaders());
+        }
         const started = await request('/v1/accounts/' + target.id + '/login', 'POST', {}, userHeaders());
         const link = started.verificationUriComplete || started.verificationUri;
         if (link) window.open(link, '_blank', 'noopener');
@@ -335,21 +348,32 @@ export function loginPage(options: { docsPath: string; connectPath: string; retu
       if (!button || !card) return;
       const accountId = card.getAttribute('data-id');
       try {
-        if (button.dataset.act === 'login') {
+        if (button.dataset.act === 'login' || button.dataset.act === 'relogin') {
+          if (button.dataset.act === 'relogin') {
+            await request('/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
+          }
           const started = await request('/v1/accounts/' + accountId + '/login', 'POST', {}, userHeaders());
           const link = started.verificationUriComplete || started.verificationUri;
+          if (started.status === 'logged_in' && !link) {
+            await enterConsole();
+            setStatus('这个账号已经登录。');
+            return;
+          }
           if (link) window.open(link, '_blank', 'noopener');
           if (timers[accountId]) clearInterval(timers[accountId]);
           timers[accountId] = setInterval(() => pollAccount(accountId), 2500);
           await enterConsole();
+          setStatus(link ? '请打开即梦授权页完成登录。授权页没有自动打开时，点账号下面的链接。' : '正在等待即梦授权。');
         }
         if (button.dataset.act === 'default') {
           await request('/v1/accounts/' + accountId + '/default', 'POST', {}, userHeaders());
           await enterConsole();
         }
         if (button.dataset.act === 'logout') {
-          await request('/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
+          const result = await request('/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
+          if (timers[accountId]) clearInterval(timers[accountId]);
           await enterConsole();
+          setStatus(result.loggedIn ? '退出没有完成，请再试一次。' : '已退出即梦登录。现在可以重新登录。', Boolean(result.loggedIn));
         }
       } catch (err) {
         setStatus(err.message, true);

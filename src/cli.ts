@@ -187,7 +187,15 @@ export async function waitLogin(deviceCode: string, timeout = '5m'): Promise<{ s
 }
 
 export async function logoutCli(): Promise<void> {
-  await runDreamina(['auth', 'logout'], 30000);
+  try {
+    await runDreamina(['auth', 'logout'], 30000);
+  } catch (err) {
+    const exitCode = err && typeof err === 'object' && 'exitCode' in err ? Number((err as { exitCode: number }).exitCode) : 1;
+    if (exitCode === 11) return;
+    const loggedIn = await authStatus().then((status) => status.loggedIn).catch(() => true);
+    if (!loggedIn) return;
+    throw err;
+  }
 }
 
 export async function ensureProject(dataDir: string): Promise<string> {
