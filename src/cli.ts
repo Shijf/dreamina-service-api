@@ -224,10 +224,24 @@ export interface ModelFlag {
   defaultValue?: string;
 }
 
+export interface ModelRefType {
+  mediaType: string;
+  min?: number;
+  max?: number;
+}
+
+export interface ModelReferences {
+  min?: number;
+  max?: number;
+  types?: ModelRefType[];
+  requireAnyOfTypes?: string[];
+}
+
 export interface ModelMode {
   name: string;
   scenario?: string;
   flags: ModelFlag[];
+  references?: ModelReferences;
 }
 
 export interface ModelItem {
@@ -271,6 +285,7 @@ export async function listModels(type: 'image' | 'video' | 'audio'): Promise<Mod
           name,
           scenario: readString(modeRecord?.scenario) || undefined,
           flags,
+          references: readModelReferences(modeRecord?.references),
         });
       }
     }
@@ -281,6 +296,32 @@ export async function listModels(type: 'image' | 'video' | 'audio'): Promise<Mod
     });
   }
   return models;
+}
+
+function readModelReferences(value: unknown): ModelReferences | undefined {
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const types: ModelRefType[] = [];
+  if (Array.isArray(record.types)) {
+    for (const item of record.types) {
+      const typeRecord = asRecord(item);
+      const mediaType = readString(typeRecord?.mediaType);
+      if (!mediaType) continue;
+      types.push({
+        mediaType,
+        min: typeof typeRecord?.min === 'number' ? typeRecord.min : undefined,
+        max: typeof typeRecord?.max === 'number' ? typeRecord.max : undefined,
+      });
+    }
+  }
+  return {
+    min: typeof record.min === 'number' ? record.min : undefined,
+    max: typeof record.max === 'number' ? record.max : undefined,
+    types: types.length > 0 ? types : undefined,
+    requireAnyOfTypes: Array.isArray(record.requireAnyOfTypes)
+      ? record.requireAnyOfTypes.filter((item): item is string => typeof item === 'string')
+      : undefined,
+  };
 }
 
 export interface VoiceItem {

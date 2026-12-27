@@ -21,6 +21,8 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN pnpm build && pnpm prune --prod
 
+COPY docs ./docs
+
 ENV DREAMINA_DATA_DIR=/data \
     DREAMINA_SERVICE_HOST=0.0.0.0 \
     DREAMINA_SERVICE_PORT=3010 \

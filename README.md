@@ -2,6 +2,8 @@
 
 独立的即梦生成服务。每个调用方使用自己的 API Key。用户先完成即梦 CLI 登录，之后提交生成任务；服务会自己排队，并等待 CLI 把即梦侧的生成队列跑完。
 
+服务启动后，浏览器打开 `/docs` 就能看到接入文档，例如 `http://127.0.0.1:3010/docs`。这个页面不需要 API Key。
+
 ## Docker 部署
 
 ```bash
@@ -30,7 +32,7 @@ docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
 cat /data/admin.token
 ```
 
-然后打开 `https://你的域名/login`，用该用户的 API Key 完成即梦 CLI 登录。登录态保存在名为 `dreamina-data` 的卷里，重新部署不会丢。
+然后打开 `https://你的域名/docs` 查看接入文档，再打开 `https://你的域名/login`，用该用户的 API Key 完成即梦 CLI 登录。登录态保存在名为 `dreamina-data` 的卷里，重新部署不会丢。
 
 ## 创建用户
 
@@ -87,3 +89,55 @@ Authorization: Bearer <API_KEY>
 生成请求会进入队列。服务提交后由 CLI 持续 `operation wait`，直到产物完成或失败。调用方查询任务状态即可，不必自己操作 CLI。
 
 生成需要 `creditCeiling`，或在服务环境中设置 `DREAMINA_CREDIT_CEILING`。
+
+图片、视频、首尾帧和全能参考的完整接入说明见 [docs/generation.md](docs/generation.md)。
+
+图片和视频会按官方 CLI 模式提交：
+
+| 场景 | `mode` | 素材 |
+| --- | --- | --- |
+| 文生图 | `t2i` | 不带图片参考 |
+| 图生图 | `i2i` | 至少 1 张图片 |
+| 文生视频 | `t2v` | 不带媒体素材 |
+| 图生视频 / 首尾帧 | `first_last_frame` | 1 张首帧图，或按顺序传入首帧和尾帧 |
+| 全能参考 | `m2v` | 图片、视频、音频可混合；`全能参考`、`omni`、`multi_modal` 也会归一成 `m2v` |
+
+未传 `mode` 时，服务按素材自动选择。提示词里的 `@图片1`、`图片1`、`@视频1`、`@声音1` 会改写成对应素材的 `{{res:...}}`。
+
+文生图：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/generations \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"image","mode":"t2i","prompt":"一只橘猫坐在窗边","ratio":"1:1","resolution":"2K","creditCeiling":20}'
+```
+
+图生图：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/generations \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"image","mode":"i2i","prompt":"保持构图，改成夜景","references":[{"kind":"image","url":"https://example.com/source.png"}],"creditCeiling":20}'
+```
+
+首尾帧：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/generations \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"video","mode":"first_last_frame","prompt":"镜头从白天过渡到夜晚","model":"seedance_2.0_mini","ratio":"16:9","resolution":"720p","durationSec":5,"references":[{"kind":"image","role":"first_frame","url":"https://example.com/start.png"},{"kind":"image","role":"last_frame","url":"https://example.com/end.png"}],"creditCeiling":20}'
+```
+
+全能参考：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/generations \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"kind":"video","mode":"全能参考","prompt":"让@图片1里的人物跟着@视频1的动作，配上@声音1","model":"seedance_2.0_mini","ratio":"9:16","resolution":"720p","durationSec":5,"references":[{"kind":"image","url":"https://example.com/person.png"},{"kind":"video","url":"https://example.com/motion.mp4"},{"kind":"audio","url":"https://example.com/voice.mp3"}],"creditCeiling":20}'
+```
+
+全能参考需要支持 `m2v` 的模型，例如非会员可用的 `seedance_2.0_mini`。`seedance_pro_fast` 只能文生视频和单图首帧。

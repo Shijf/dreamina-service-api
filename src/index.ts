@@ -21,7 +21,10 @@ import {
   type CliSession,
 } from './cli.js';
 import {
+  assertModeReferences,
   creditFailure,
+  planImageMode,
+  planVideoMode,
   runGeneration,
   type GenerationRequest,
   type JobRecord,
@@ -29,6 +32,7 @@ import {
 } from './generate.js';
 import { GenerationQueue } from './queue.js';
 import { UserStore, adminTokenMatches, type UserRecord } from './users.js';
+import { renderDocsPage } from './docs.js';
 import { envValue } from './env.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,11 +57,14 @@ interface LoginSession {
 
 const loginSessions = new Map<string, LoginSession>();
 
-const referenceSchema = z.object({
-  kind: z.enum(['image', 'video', 'audio']),
-  url: z.string().url().optional(),
-  assetId: z.string().optional(),
-});
+const referenceSchema = z
+  .object({
+    kind: z.enum(['image', 'video', 'audio']),
+    url: z.string().url().optional(),
+    assetId: z.string().optional(),
+    role: z.enum(['first_frame', 'last_frame', 'reference']).optional(),
+  })
+  .refine((item) => Boolean(item.url || item.assetId), { message: '参考素材需要 url 或 assetId' });
 
 const generationSchema = z.object({
   kind: z.enum(['image', 'video', 'audio']),
@@ -326,6 +333,7 @@ const loginPage = `<!doctype html>
 <body>
   <h1>即梦 CLI 登录</h1>
   <p>填入你的 API Key。服务会发起官方授权，并自行等待登录完成。</p>
+  <p><a href="/docs">查看接入文档</a></p>
   <label>API Key</label>
   <input id="key" type="password" autocomplete="off" />
   <button id="start">开始登录</button>
@@ -391,7 +399,7 @@ if (bootstrapKey) {
 
 app.addHook('onRequest', async (request, reply) => {
   const url = request.url.split('?')[0] || '';
-  if (url === '/health' || url === '/login') return;
+  if (url === '/health' || url === '/login' || url === '/' || url === '/docs' || url === '/docs/' || url === '/favicon.ico') return;
   const token = bearerToken(request.headers.authorization) || String(request.headers['x-api-key'] || '').trim();
   if (url.startsWith('/v1/admin/')) {
     if (!adminTokenMatches(token, adminToken)) {
@@ -410,6 +418,10 @@ function currentUser(request: unknown): UserRecord {
 
 app.get('/health', async () => ({ ok: true, service: 'dreamina' }));
 app.get('/login', async (_request, reply) => reply.type('text/html; charset=utf-8').send(loginPage));
+app.get('/', async (_request, reply) => reply.redirect('/docs'));
+app.get('/docs', async (_request, reply) => reply.type('text/html; charset=utf-8').send(await renderDocsPage()));
+app.get('/docs/', async (_request, reply) => reply.redirect('/docs'));
+app.get('/favicon.ico', async (_request, reply) => reply.status(204).send());
 
 app.get('/v1/admin/users', async () => ({ items: users.list() }));
 
@@ -566,6 +578,13 @@ app.post('/v1/generations', async (request, reply) => {
   const ceiling = body.creditCeiling || defaultCeiling();
   if (!ceiling) {
     return reply.status(400).send({ error: '请提供 creditCeiling，或在服务环境中设置 DREAMINA_CREDIT_CEILING' });
+  }
+  try {
+    const references = body.references || [];
+    if (body.kind === 'image') assertModeReferences('image', planImageMode(body, references), references);
+    if (body.kind === 'video') assertModeReferences('video', planVideoMode(body, references), references);
+  } catch (err) {
+    return reply.status(400).send({ error: err instanceof Error ? err.message : '生成参数不正确' });
   }
   const loggedIn = await withUser(user, async () => (await authStatus()).loggedIn);
   if (!loggedIn) return reply.status(409).send({ error: '该用户还没有完成即梦 CLI 登录' });
