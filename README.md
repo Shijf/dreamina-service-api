@@ -2,7 +2,7 @@
 
 独立的即梦生成服务。每个调用方使用自己的 API Key，一个 Key 可以绑定多个即梦账号。用户在服务器上完成官方即梦登录后，就可以从任意电脑提交生成任务；服务会自己排队，并等待 CLI 把即梦侧的生成队列跑完。
 
-服务启动后，浏览器打开 `/docs` 就能看到接入文档，例如 `http://127.0.0.1:3010/docs`。这个页面不需要 API Key。
+服务启动后，浏览器打开文档页就能看到接入说明，默认地址是 `http://127.0.0.1:3010/docs`。登录页默认是 `/login`，管理页默认是 `/admin`。这些路径都可以用环境变量改掉，避免被直接猜到。
 
 ## Docker 部署
 
@@ -37,7 +37,18 @@ Application 方式部署时，同样把数据卷挂到 `/data`。有 MySQL 就�
 cat /data/admin.token
 ```
 
-然后打开 `https://你的域名/docs` 查看接入文档，再打开 `https://你的域名/login`，用该用户的 API Key 给一个或多个即梦账号完成官方登录。登录态保存在服务器和 `dreamina-data` 卷里，重新部署不会丢。调用方之后不需要守在这台电脑旁边。
+然后按环境变量里的路径打开文档页、登录页和管理页。登录页点“登录即梦”，在官方页面完成授权。登录态保存在服务器和 `dreamina-data` 卷里，重新部署不会丢。调用方之后不需要守在这台电脑旁边。
+
+公开页面路径建议改成不容易猜到的值：
+
+```bash
+DREAMINA_LOGIN_PATH=/your-login-path
+DREAMINA_DOCS_PATH=/your-docs-path
+DREAMINA_ADMIN_PATH=/your-admin-path
+DREAMINA_ADMIN_API_PATH=/your-admin-api
+DREAMINA_CONNECT_PATH=/your-connect-api
+DREAMINA_RETURN_URLS=https://your-app.example
+```
 
 ## 创建用户
 
@@ -52,7 +63,7 @@ curl -X POST http://127.0.0.1:3010/v1/admin/users \
 
 ## 完成即梦账号登录
 
-浏览器打开 `http://127.0.0.1:3010/login`，填入该用户的 API Key。可以添加多个即梦账号，并分别完成官方授权。服务会返回授权链接，并自行等待登录完成。
+浏览器打开登录页，点击“登录即梦”，在即梦官方页面完成授权。已有 API Key 的调用方可以点“我已有 API Key”，再给多个即梦账号分别登录。服务会自行等待授权完成。
 
 每个账号都在服务器上走官方设备流登录。登录完成后，生成请求只需要 API Key，以及可选的 `accountId`。调用方可以离开本机。
 
@@ -91,7 +102,7 @@ curl http://127.0.0.1:3010/v1/status?accountId=<accountId> \
 
 ## 调用生成
 
-除 `GET /health` 和 `GET /login` 外，请求都需要：
+除健康检查、登录页、文档页、管理页和登录接入接口外，业务请求都需要：
 
 ```http
 Authorization: Bearer <API_KEY>

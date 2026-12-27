@@ -19,6 +19,7 @@ interface SqlClient {
 
 let client: SqlClient | null = null;
 let driver: DbDriver = 'sqlite';
+let mysqlDatabase = '';
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -102,6 +103,7 @@ export async function openDatabase(dataDir: string): Promise<DbDriver> {
     try {
       client = await connectMysql(config);
       driver = 'mysql';
+      mysqlDatabase = String(config.database || '');
       await ensureSchema();
       return driver;
     } catch (err) {
@@ -144,7 +146,9 @@ async function ensureSchema(): Promise<void> {
       name VARCHAR(191) NOT NULL,
       profile VARCHAR(64) NOT NULL,
       is_default INTEGER NOT NULL DEFAULT 0,
-      created_at VARCHAR(40) NOT NULL
+      created_at VARCHAR(40) NOT NULL,
+      jimeng_user_id VARCHAR(64),
+      display_name VARCHAR(191)
     )`,
     `CREATE TABLE IF NOT EXISTS jobs (
       id VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -178,6 +182,26 @@ async function ensureSchema(): Promise<void> {
     )`,
   ];
   for (const sql of statements) await db().exec(sql);
+  await ensureColumn('accounts', 'jimeng_user_id', 'VARCHAR(64)');
+  await ensureColumn('accounts', 'display_name', 'VARCHAR(191)');
+}
+
+async function columnNames(table: string): Promise<Set<string>> {
+  if (db().driver === 'mysql') {
+    const rows = await db().query<{ COLUMN_NAME: string }>(
+      'SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?',
+      [mysqlDatabase, table]
+    );
+    return new Set(rows.map((row) => row.COLUMN_NAME));
+  }
+  const rows = await db().query<{ name: string }>(`PRAGMA table_info(${table})`);
+  return new Set(rows.map((row) => row.name));
+}
+
+async function ensureColumn(table: string, column: string, ddl: string): Promise<void> {
+  const names = await columnNames(table);
+  if (names.has(column)) return;
+  await db().exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
 }
 
 async function upsert(table: string, key: string, columns: string[], values: SqlValue[]): Promise<void> {
@@ -235,7 +259,9 @@ export async function loadAccounts(): Promise<AccountRecord[]> {
     profile: string;
     is_default: number;
     created_at: string;
-  }>('SELECT id, user_id, name, profile, is_default, created_at FROM accounts');
+    jimeng_user_id: string | null;
+    display_name: string | null;
+  }>('SELECT id, user_id, name, profile, is_default, created_at, jimeng_user_id, display_name FROM accounts');
   return rows.map((row) => ({
     id: row.id,
     userId: row.user_id,
@@ -243,6 +269,8 @@ export async function loadAccounts(): Promise<AccountRecord[]> {
     profile: row.profile,
     isDefault: Number(row.is_default) === 1,
     createdAt: row.created_at,
+    jimengUserId: row.jimeng_user_id || undefined,
+    displayName: row.display_name || undefined,
   }));
 }
 
@@ -250,8 +278,17 @@ export async function saveAccount(account: AccountRecord): Promise<void> {
   await upsert(
     'accounts',
     'id',
-    ['id', 'user_id', 'name', 'profile', 'is_default', 'created_at'],
-    [account.id, account.userId, account.name, account.profile, account.isDefault ? 1 : 0, account.createdAt]
+    ['id', 'user_id', 'name', 'profile', 'is_default', 'created_at', 'jimeng_user_id', 'display_name'],
+    [
+      account.id,
+      account.userId,
+      account.name,
+      account.profile,
+      account.isDefault ? 1 : 0,
+      account.createdAt,
+      account.jimengUserId || null,
+      account.displayName || null,
+    ]
   );
 }
 

@@ -117,6 +117,18 @@ export class UserStore {
     await saveUser(user);
     return user;
   }
+
+  async enable(id: string): Promise<{ user: UserRecord; apiKey: string } | null> {
+    const user = this.users.get(id);
+    if (!user) return null;
+    user.disabled = false;
+    await saveUser(user);
+    return this.rotate(id);
+  }
+
+  hasProfile(profile: string): boolean {
+    return Array.from(this.users.values()).some((user) => user.profile === profile);
+  }
 }
 
 export function adminTokenMatches(provided: string, expected: string): boolean {

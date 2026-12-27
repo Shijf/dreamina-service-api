@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,15 +32,18 @@ import {
 } from './generate.js';
 import { GenerationQueue } from './queue.js';
 import { AccountStore, type AccountRecord } from './accounts.js';
-import { UserStore, adminTokenMatches, type UserRecord } from './users.js';
+import { UserStore, adminTokenMatches, createApiKey, type UserRecord } from './users.js';
 import { dbDriver, loadAssets, loadJobs, migrateLegacyFiles, openDatabase, saveAsset, saveJob } from './db.js';
 import { renderDocsPage } from './docs.js';
 import { loginPage } from './login-page.js';
+import { adminPage } from './admin-page.js';
 import { envValue } from './env.js';
+import { allowedReturnUrl, loadPaths } from './paths.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+const paths = loadPaths();
 const dataDir = path.resolve(envValue('DREAMINA_DATA_DIR') || path.resolve(__dirname, '../.data'));
 const jobs = new Map<string, JobRecord>();
 const assets = new Map<string, StoredAsset>();
@@ -61,6 +64,31 @@ interface LoginSession {
 }
 
 const loginSessions = new Map<string, LoginSession>();
+
+interface ConnectSession {
+  id: string;
+  secretHash: string;
+  profile: string;
+  stateDir: string;
+  status: 'pending' | 'logged_in' | 'failed' | 'expired';
+  returnUrl?: string;
+  userId?: string;
+  accountId?: string;
+  apiKeyOnce?: string;
+  displayName?: string;
+  availableCredits?: string;
+  expiresAt?: string;
+  userCode?: string;
+  verificationUri?: string;
+  verificationUriComplete?: string;
+  error?: string;
+  deviceCode?: string;
+  createdAt: number;
+}
+
+const connectSessions = new Map<string, ConnectSession>();
+const connectCodes = new Map<string, { sessionId: string; expiresAt: number }>();
+const connectStarts = new Map<string, number[]>();
 
 const referenceSchema = z
   .object({
@@ -134,13 +162,18 @@ async function accountView(user: UserRecord, account: AccountRecord) {
   return withAccount(user, account, async () => {
     const auth = await authStatus();
     const summary = auth.loggedIn ? await accountSummary() : null;
+    if (summary?.userId && (account.jimengUserId !== summary.userId || account.displayName !== (summary.displayName || undefined))) {
+      account.jimengUserId = summary.userId;
+      account.displayName = summary.displayName;
+      await accounts.save(account);
+    }
     return {
       id: account.id,
       name: account.name,
       isDefault: account.isDefault,
       loggedIn: auth.loggedIn,
       expiresAt: auth.expiresAt,
-      displayName: summary?.displayName || null,
+      displayName: summary?.displayName || account.displayName || null,
       isVip: summary?.isVip ?? null,
       availableCredits: summary?.availableCredits ?? null,
       login: session && !auth.loggedIn ? publicLogin(session, false) : auth.loggedIn ? { status: 'logged_in' } : { status: 'idle' },
@@ -333,6 +366,212 @@ async function ensureAdminToken(): Promise<string> {
   return token;
 }
 
+function hashSecret(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
+function secretMatches(provided: string, expectedHash: string): boolean {
+  const left = Buffer.from(hashSecret(provided));
+  const right = Buffer.from(expectedHash);
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+function freshProfile(): string {
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const profile = `c${randomBytes(8).toString('hex')}`;
+    if (!users.hasProfile(profile) && !accounts.hasProfile(profile)) return profile;
+  }
+  throw new Error('无法分配登录身份');
+}
+
+function allowConnectStart(ip: string): boolean {
+  const now = Date.now();
+  const recent = (connectStarts.get(ip) || []).filter((item) => now - item < 10 * 60 * 1000);
+  if (recent.length >= 8) return false;
+  recent.push(now);
+  connectStarts.set(ip, recent);
+  return true;
+}
+
+async function withConnect<T>(session: ConnectSession, task: () => Promise<T>): Promise<T> {
+  await fs.mkdir(session.stateDir, { recursive: true });
+  return cliSession.run(
+    {
+      profile: session.profile,
+      homeDir: process.env.HOME || session.stateDir,
+      stateDir: session.stateDir,
+    },
+    task
+  );
+}
+
+function publicConnect(session: ConnectSession) {
+  return {
+    id: session.id,
+    status: session.status,
+    userCode: session.userCode,
+    verificationUri: session.verificationUri,
+    verificationUriComplete: session.verificationUriComplete,
+    expiresAt: session.expiresAt,
+    error: session.error,
+    displayName: session.displayName || null,
+    availableCredits: session.availableCredits || null,
+    needsKey: session.status === 'logged_in' && !session.apiKeyOnce,
+  };
+}
+
+function connectSecret(request: { headers: Record<string, unknown> }): string {
+  return String(request.headers['x-connect-secret'] || '').trim();
+}
+
+function requireConnect(request: { params: unknown; headers: Record<string, unknown> }): ConnectSession {
+  const id = (request.params as { id: string }).id;
+  const session = connectSessions.get(id);
+  const secret = connectSecret(request);
+  if (!session || !secret || !secretMatches(secret, session.secretHash)) {
+    throw new Error('登录会话不存在');
+  }
+  if (Date.now() - session.createdAt > 20 * 60 * 1000 && session.status !== 'logged_in') {
+    session.status = 'expired';
+    session.error = '登录已超时，请重新开始';
+  }
+  return session;
+}
+
+async function backfillJimengIds(): Promise<void> {
+  for (const account of accounts.listAll()) {
+    if (account.jimengUserId) continue;
+    const user = users.get(account.userId);
+    if (!user || user.disabled) continue;
+    try {
+      await withAccount(user, account, async () => {
+        const auth = await authStatus();
+        if (!auth.loggedIn) return;
+        const summary = await accountSummary();
+        if (!summary.userId) return;
+        account.jimengUserId = summary.userId;
+        account.displayName = summary.displayName;
+        await accounts.save(account);
+      });
+    } catch {
+      // 这个账号当前读不到即梦身份时，留给下次登录再绑定
+    }
+  }
+}
+
+async function adoptConnectState(session: ConnectSession, user: UserRecord, account: AccountRecord): Promise<void> {
+  const dest = accountHome(user, account).stateDir;
+  if (session.stateDir === dest) return;
+  await fs.mkdir(path.dirname(dest), { recursive: true });
+  await fs.rm(dest, { recursive: true, force: true });
+  try {
+    await fs.rename(session.stateDir, dest);
+  } catch {
+    await fs.cp(session.stateDir, dest, { recursive: true });
+  }
+  session.stateDir = dest;
+}
+
+async function bindConnect(session: ConnectSession): Promise<void> {
+  const summary = await withConnect(session, async () => {
+    const auth = await authStatus();
+    if (!auth.loggedIn) throw new Error('即梦登录没有完成');
+    session.expiresAt = auth.expiresAt;
+    return accountSummary();
+  });
+  if (!summary.userId) throw new Error('即梦没有返回账号身份');
+  session.displayName = summary.displayName;
+  session.availableCredits = summary.availableCredits;
+  await backfillJimengIds();
+  const existing = accounts.findByJimengUserId(summary.userId);
+  if (existing) {
+    const user = users.get(existing.userId);
+    if (!user) throw new Error('调用方不存在');
+    if (user.disabled) throw new Error('这个调用方已停用');
+    existing.profile = session.profile;
+    existing.jimengUserId = summary.userId;
+    existing.displayName = summary.displayName;
+    if (summary.displayName && (existing.name === '默认即梦账号' || existing.name === existing.id)) {
+      existing.name = summary.displayName;
+    }
+    await accounts.save(existing);
+    await adoptConnectState(session, user, existing);
+    session.userId = user.id;
+    session.accountId = existing.id;
+    return;
+  }
+  const created = await users.create(summary.displayName || '即梦用户', createApiKey(), session.profile);
+  const account = await accounts.ensureDefault(created.user);
+  account.jimengUserId = summary.userId;
+  account.displayName = summary.displayName;
+  if (summary.displayName) account.name = summary.displayName;
+  await accounts.save(account);
+  await adoptConnectState(session, created.user, account);
+  session.userId = created.user.id;
+  session.accountId = account.id;
+  session.apiKeyOnce = created.apiKey;
+}
+
+async function finishConnect(session: ConnectSession): Promise<void> {
+  if (!session.deviceCode) return;
+  try {
+    await withConnect(session, async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const waited = await waitLogin(session.deviceCode!, '5m');
+          if (waited.status !== 'logged_in' && waited.status !== 'reused') {
+            session.status = 'failed';
+            session.error = '登录没有完成';
+            return;
+          }
+          return;
+        } catch (err) {
+          const exitCode = err && typeof err === 'object' && 'exitCode' in err ? Number((err as { exitCode: number }).exitCode) : 1;
+          if (exitCode === 20 && attempt === 0) continue;
+          throw err;
+        }
+      }
+    });
+    if (session.status === 'failed') return;
+    await bindConnect(session);
+    session.status = 'logged_in';
+    session.error = undefined;
+  } catch (err) {
+    session.status = 'failed';
+    session.error = err instanceof Error ? err.message : String(err);
+  } finally {
+    session.deviceCode = undefined;
+  }
+}
+
+function claimConnect(session: ConnectSession, reissue: boolean) {
+  if (session.status !== 'logged_in' || !session.userId) throw new Error('登录还没有完成');
+  if (session.apiKeyOnce) {
+    const apiKey = session.apiKeyOnce;
+    session.apiKeyOnce = undefined;
+    return {
+      userId: session.userId,
+      accountId: session.accountId,
+      displayName: session.displayName || null,
+      apiKey,
+      needsKey: false,
+    };
+  }
+  return {
+    userId: session.userId,
+    accountId: session.accountId,
+    displayName: session.displayName || null,
+    needsKey: !reissue,
+  };
+}
+
+function redirectWithCode(returnUrl: string, code: string): string {
+  const url = new URL(returnUrl);
+  url.searchParams.set('code', code);
+  return url.toString();
+}
+
 async function finishLogin(user: UserRecord, account: AccountRecord, session: LoginSession): Promise<void> {
   if (!session.deviceCode) return;
   try {
@@ -364,7 +603,8 @@ app.setErrorHandler((error, _request, reply) => {
     return reply.status(400).send({ error: error.issues[0]?.message || '请求参数无效' });
   }
   const message = error instanceof Error ? error.message : '服务内部错误';
-  if (message === '即梦账号不存在') return reply.status(404).send({ error: message });
+  if (message === '即梦账号不存在' || message === '登录会话不存在') return reply.status(404).send({ error: message });
+  if (message === '登录还没有完成' || message === '这个调用方已停用') return reply.status(409).send({ error: message });
   return reply.status(500).send({ error: message });
 });
 await app.register(cors, { origin: true });
@@ -384,16 +624,31 @@ for (const item of users.list()) {
 
 app.addHook('onRequest', async (request, reply) => {
   const url = request.url.split('?')[0] || '';
-  if (url === '/health' || url === '/login' || url === '/' || url === '/docs' || url === '/docs/' || url === '/favicon.ico') return;
+  if (
+    url === '/health' ||
+    url === '/' ||
+    url === '/favicon.ico' ||
+    url === paths.login ||
+    url === paths.docs ||
+    url === `${paths.docs}/` ||
+    url === paths.admin ||
+    url === paths.connect ||
+    url.startsWith(`${paths.connect}/`)
+  ) {
+    return;
+  }
   const token = bearerToken(request.headers.authorization) || String(request.headers['x-api-key'] || '').trim();
-  if (url.startsWith('/v1/admin/')) {
+  if (url === paths.adminApi || url.startsWith(`${paths.adminApi}/`)) {
     if (!adminTokenMatches(token, adminToken)) {
       return reply.status(401).send({ error: '缺少或错误的管理令牌' });
     }
     return;
   }
   const user = users.findByApiKey(token);
-  if (!user) return reply.status(401).send({ error: '缺少或错误的 API Key' });
+  if (!user) {
+    if (!url.startsWith('/v1/')) return reply.status(404).send({ error: '页面不存在' });
+    return reply.status(401).send({ error: '缺少或错误的 API Key' });
+  }
   (request as { user?: UserRecord }).user = user;
 });
 
@@ -402,15 +657,125 @@ function currentUser(request: unknown): UserRecord {
 }
 
 app.get('/health', async () => ({ ok: true, service: 'dreamina', db: dbDriver() }));
-app.get('/login', async (_request, reply) => reply.type('text/html; charset=utf-8').send(loginPage));
-app.get('/', async (_request, reply) => reply.redirect('/docs'));
-app.get('/docs', async (_request, reply) => reply.type('text/html; charset=utf-8').send(await renderDocsPage()));
-app.get('/docs/', async (_request, reply) => reply.redirect('/docs'));
+app.get(paths.login, async (request, reply) => {
+  const rawReturn = String((request.query as { return_url?: string }).return_url || '').trim();
+  const returnUrl = rawReturn ? allowedReturnUrl(rawReturn) : '';
+  if (rawReturn && !returnUrl) {
+    return reply.status(400).type('text/html; charset=utf-8').send('<p>回跳地址不在允许列表里。</p>');
+  }
+  return reply.type('text/html; charset=utf-8').send(loginPage({ docsPath: paths.docs, connectPath: paths.connect, returnUrl: returnUrl || '' }));
+});
+app.get(paths.admin, async (_request, reply) => reply.type('text/html; charset=utf-8').send(adminPage(paths.adminApi)));
+app.get('/', async (_request, reply) => reply.redirect(paths.docs));
+app.get(paths.docs, async (_request, reply) => reply.type('text/html; charset=utf-8').send(await renderDocsPage(paths)));
+app.get(`${paths.docs}/`, async (_request, reply) => reply.redirect(paths.docs));
 app.get('/favicon.ico', async (_request, reply) => reply.status(204).send());
 
-app.get('/v1/admin/users', async () => ({ items: users.list() }));
+app.post(`${paths.connect}/sessions`, async (request, reply) => {
+  if (!allowConnectStart(request.ip)) return reply.status(429).send({ error: '登录请求太频繁，请稍后再试' });
+  const body = z.object({ returnUrl: z.string().url().optional() }).parse(request.body || {});
+  const returnUrl = body.returnUrl ? allowedReturnUrl(body.returnUrl) : null;
+  if (body.returnUrl && !returnUrl) return reply.status(400).send({ error: '回跳地址不在允许列表里' });
+  const id = randomUUID();
+  const secret = randomBytes(24).toString('hex');
+  const session: ConnectSession = {
+    id,
+    secretHash: hashSecret(secret),
+    profile: freshProfile(),
+    stateDir: path.join(dataDir, 'connect', id, 'state'),
+    status: 'pending',
+    returnUrl: returnUrl || undefined,
+    createdAt: Date.now(),
+  };
+  connectSessions.set(id, session);
+  try {
+    const started = await withConnect(session, () => startLogin());
+    if (started.status === 'logged_in' || started.status === 'reused') {
+      await bindConnect(session);
+      session.status = 'logged_in';
+    } else if (!started.deviceCode || !(started.verificationUriComplete || started.verificationUri)) {
+      throw new Error('即梦没有返回可用的登录链接');
+    } else {
+      session.userCode = started.userCode;
+      session.verificationUri = started.verificationUri;
+      session.verificationUriComplete = started.verificationUriComplete;
+      session.expiresAt = started.expiresAt;
+      session.deviceCode = started.deviceCode;
+      void finishConnect(session);
+    }
+  } catch (err) {
+    session.status = 'failed';
+    session.error = err instanceof Error ? err.message : String(err);
+  }
+  return reply.status(201).send({ ...publicConnect(session), secret });
+});
 
-app.post('/v1/admin/users', async (request, reply) => {
+app.get(`${paths.connect}/sessions/:id`, async (request) => publicConnect(requireConnect(request)));
+
+app.post(`${paths.connect}/sessions/:id/claim`, async (request, reply) => {
+  const session = requireConnect(request);
+  if (session.status !== 'logged_in') return reply.status(409).send({ error: session.error || '登录还没有完成' });
+  if (session.returnUrl) {
+    const code = randomBytes(18).toString('hex');
+    connectCodes.set(code, { sessionId: session.id, expiresAt: Date.now() + 2 * 60 * 1000 });
+    return { redirectUrl: redirectWithCode(session.returnUrl, code) };
+  }
+  return claimConnect(session, false);
+});
+
+app.post(`${paths.connect}/sessions/:id/reissue`, async (request, reply) => {
+  const session = requireConnect(request);
+  if (session.status !== 'logged_in' || !session.userId) return reply.status(409).send({ error: '登录还没有完成' });
+  const rotated = await users.rotate(session.userId);
+  if (!rotated) return reply.status(404).send({ error: '用户不存在' });
+  session.apiKeyOnce = undefined;
+  return { userId: rotated.user.id, apiKey: rotated.apiKey, apiKeyPrefix: rotated.user.apiKeyPrefix };
+});
+
+app.post(`${paths.connect}/exchange`, async (request, reply) => {
+  const body = z.object({ code: z.string().min(1), reissue: z.boolean().optional() }).parse(request.body);
+  const stored = connectCodes.get(body.code);
+  connectCodes.delete(body.code);
+  if (!stored || stored.expiresAt < Date.now()) return reply.status(400).send({ error: '登录码无效或已过期' });
+  const session = connectSessions.get(stored.sessionId);
+  if (!session || session.status !== 'logged_in' || !session.userId) return reply.status(409).send({ error: '登录还没有完成' });
+  if (body.reissue && !session.apiKeyOnce) {
+    const rotated = await users.rotate(session.userId);
+    if (!rotated) return reply.status(404).send({ error: '用户不存在' });
+    return { userId: rotated.user.id, accountId: session.accountId, displayName: session.displayName || null, apiKey: rotated.apiKey, needsKey: false };
+  }
+  return claimConnect(session, false);
+});
+
+app.get(`${paths.adminApi}/users`, async () => ({ items: users.list() }));
+
+app.get(`${paths.adminApi}/overview`, async () => {
+  const items = [];
+  for (const user of users.list()) {
+    const record = users.get(user.id);
+    const accountItems = [];
+    if (record) {
+      await accounts.ensureDefault(record);
+      for (const account of accounts.listByUser(user.id)) {
+        try {
+          accountItems.push(await accountView(record, account));
+        } catch (err) {
+          accountItems.push({
+            id: account.id,
+            name: account.name,
+            isDefault: account.isDefault,
+            loggedIn: false,
+            error: err instanceof Error ? err.message : '读取登录状态失败',
+          });
+        }
+      }
+    }
+    items.push({ ...user, accounts: accountItems });
+  }
+  return { items };
+});
+
+app.post(`${paths.adminApi}/users`, async (request, reply) => {
   const body = z.object({ name: z.string().min(1) }).parse(request.body);
   const created = await users.create(body.name);
   const account = await accounts.ensureDefault(created.user);
@@ -424,16 +789,32 @@ app.post('/v1/admin/users', async (request, reply) => {
   });
 });
 
-app.post('/v1/admin/users/:id/rotate', async (request, reply) => {
+app.post(`${paths.adminApi}/users/:id/rotate`, async (request, reply) => {
   const rotated = await users.rotate((request.params as { id: string }).id);
   if (!rotated) return reply.status(404).send({ error: '用户不存在' });
   return { id: rotated.user.id, apiKey: rotated.apiKey, apiKeyPrefix: rotated.user.apiKeyPrefix };
 });
 
-app.post('/v1/admin/users/:id/disable', async (request, reply) => {
+app.post(`${paths.adminApi}/users/:id/disable`, async (request, reply) => {
   const user = await users.disable((request.params as { id: string }).id);
   if (!user) return reply.status(404).send({ error: '用户不存在' });
   return { id: user.id, disabled: true };
+});
+
+app.post(`${paths.adminApi}/users/:id/enable`, async (request, reply) => {
+  const enabled = await users.enable((request.params as { id: string }).id);
+  if (!enabled) return reply.status(404).send({ error: '用户不存在' });
+  return { id: enabled.user.id, disabled: false, apiKey: enabled.apiKey, apiKeyPrefix: enabled.user.apiKeyPrefix };
+});
+
+app.post(`${paths.adminApi}/users/:id/accounts/:accountId/logout`, async (request, reply) => {
+  const params = request.params as { id: string; accountId: string };
+  const user = users.get(params.id);
+  const account = accounts.get(params.accountId);
+  if (!user || !account || account.userId !== user.id) return reply.status(404).send({ error: '即梦账号不存在' });
+  await withAccount(user, account, () => logoutCli());
+  loginSessions.delete(account.id);
+  return { ok: true };
 });
 
 function requestAccountId(request: unknown): string | undefined {

@@ -2,7 +2,7 @@
 
 这份文档给后续调用方使用。服务已经按官方即梦画布 CLI 接好文生图、图生图、文生视频、首尾帧和全能参考。调用方只需要提交 HTTP 请求，不需要自己拼 CLI 命令。
 
-网页版文档地址是 `/docs`。本地服务打开 [http://127.0.0.1:3010/docs](http://127.0.0.1:3010/docs) 即可查看，这个页面不需要 API Key。
+网页版文档地址由 `DREAMINA_DOCS_PATH` 决定，默认是 `/docs`。本地服务打开 [http://127.0.0.1:3010/docs](http://127.0.0.1:3010/docs) 即可查看，这个页面不需要 API Key。登录页、管理页和管理接口的路径也可以分别用 `DREAMINA_LOGIN_PATH`、`DREAMINA_ADMIN_PATH`、`DREAMINA_ADMIN_API_PATH` 改掉。
 
 官方公开模式：
 
@@ -78,8 +78,8 @@ curl http://127.0.0.1:3010/v1/models?type=video \
 
 ## 调用前准备
 
-1. 用管理令牌创建用户，保存只出现一次的 `apiKey`。
-2. 打开 `/login`，用这个 API Key 给一个或多个即梦账号完成官方登录。授权发生在服务器上，登录态留在服务器。
+1. 打开登录页，点击“登录即梦”，在即梦官方页面完成授权。首次登录会显示一次 `apiKey`，请立即保存。
+2. 也可以先用管理令牌创建用户，再打开登录页，点“我已有 API Key”进入账号管理。
 3. 确认 `GET /v1/status` 返回 `loggedIn: true`。多个账号时，用 `accountId` 查看指定账号。
 4. 每次生成都要有正整数积分上限：请求里传 `creditCeiling`，或在服务环境设置 `DREAMINA_CREDIT_CEILING`。上限不够时，CLI 会在扣费前停下，任务状态变成 `needs_credit`。
 
@@ -113,7 +113,31 @@ curl http://127.0.0.1:3010/v1/accounts/<accountId>/login \
 
 登录完成后，调用方可以从任意电脑提交生成，不需要留在部署这台服务的电脑上。官方 CLI 的登录凭证只保存在服务器对应 profile 中。服务不接收本地 CLI 凭证文件，也不把凭证导出给调用方。本地电脑上已经登录过的即梦账号，需要在这台服务器上再完成一次官方授权。
 
-除 `GET /health` 和 `GET /login` 外，请求都要带：
+## 接到自己的页面
+
+回跳地址必须先写进 `DREAMINA_RETURN_URLS`，多个地址用逗号分隔。
+
+浏览器打开登录页并带上 `return_url`。登录成功后，服务会跳回该地址，并附上一次性 `code`。你的后端再用这个 `code` 换取结果：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/connect/exchange \
+  -H "Content-Type: application/json" \
+  -d '{"code":"一次性登录码"}'
+```
+
+首次登录会返回 `apiKey`。同一个即梦账号再次登录时，不会返回旧 Key；如果调用方已经丢了 Key，再传 `"reissue": true` 重新发放，旧 Key 会立即失效。
+
+也可以在自己的页面里直接发起登录：
+
+```bash
+curl -X POST http://127.0.0.1:3010/v1/connect/sessions \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+保存返回的 `id` 和 `secret`，打开 `verificationUriComplete`，然后带上请求头 `X-Connect-Secret` 轮询 `GET /v1/connect/sessions/<id>`。状态变成 `logged_in` 后，再 `POST /v1/connect/sessions/<id>/claim` 领取结果。生成请求仍应放在你自己的后端，不要把 API Key 放进浏览器页面长期保存以外的公开位置。
+
+除健康检查、登录页、文档页、管理页和登录接入接口外，业务请求都要带：
 
 ```http
 Authorization: Bearer <API_KEY>
@@ -521,7 +545,7 @@ async function generate(baseUrl: string, apiKey: string, body: Record<string, un
 | HTTP / 状态 | 原因 | 处理 |
 | --- | --- | --- |
 | `401` | API Key 缺失或错误 | 换该用户自己的 Key |
-| `409` 且提示未登录 | 这个即梦账号还没在服务器上完成登录 | 打开 `/login`，或调用该账号的登录接口 |
+| `409` 且提示未登录 | 这个即梦账号还没在服务器上完成登录 | 打开登录页，或调用该账号的登录接口 |
 | `404` 且提示即梦账号不存在 | `accountId` 不属于当前 API Key | 先 `GET /v1/accounts` 核对 |
 | `400` 且提示素材属于另一个即梦账号 | 上传素材和生成用了不同账号 | 改成同一个 `accountId` |
 | `400` | 模式和素材不匹配，或缺少 `creditCeiling` | 按上面的模式表改请求 |

@@ -1,151 +1,374 @@
-export const loginPage = `<!doctype html>
+export function loginPage(options: { docsPath: string; connectPath: string; returnUrl: string }): string {
+  const config = JSON.stringify(options);
+  return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>即梦账号登录</title>
+  <title>登录即梦</title>
   <style>
-    body { font-family: "PingFang SC", sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #1c1917; }
-    input, button { font: inherit; padding: 8px 10px; }
-    input { width: 100%; box-sizing: border-box; margin: 8px 0 12px; }
-    button { cursor: pointer; margin-right: 8px; white-space: nowrap; }
-    .row input { width: auto; flex: 1; margin: 0; }
-    .row button { margin-right: 0; }
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "PingFang SC", "Noto Sans SC", sans-serif; color: #1c1917; background: #f5f5f4; }
+    main { max-width: 720px; margin: 0 auto; padding: 48px 20px 64px; }
+    h1 { margin: 0 0 8px; font-size: 32px; }
+    p { line-height: 1.7; }
     a { color: #0f766e; }
-    .card { border: 1px solid #e7e5e4; border-radius: 12px; padding: 16px; margin-top: 16px; }
-    .row { display: flex; gap: 8px; align-items: center; }
-    .muted { color: #78716c; font-size: 13px; }
+    .card { background: #fff; border: 1px solid #e7e5e4; border-radius: 16px; padding: 20px; margin-top: 16px; }
+    .muted { color: #78716c; font-size: 14px; }
     .ok { color: #0f766e; }
     .bad { color: #b91c1c; }
+    .warn { background: #fff7ed; border-color: #fdba74; }
+    button, input { font: inherit; }
+    button { cursor: pointer; border: 0; border-radius: 10px; padding: 10px 14px; background: #1c1917; color: #fff; }
+    button.secondary { background: #fff; color: #1c1917; border: 1px solid #d6d3d1; }
+    button:disabled { opacity: .55; cursor: default; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+    input { width: 100%; padding: 10px 12px; border: 1px solid #d6d3d1; border-radius: 10px; margin: 8px 0 12px; }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row input { margin: 0; flex: 1; }
+    .key { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; background: #fafaf9; padding: 12px; border-radius: 10px; }
+    .account { border-top: 1px solid #f5f5f4; padding-top: 14px; margin-top: 14px; }
+    .account:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+    [hidden] { display: none !important; }
   </style>
 </head>
 <body>
-  <h1>即梦账号登录</h1>
-  <p>填入你的 API Key。一个 Key 可以绑定多个即梦账号。授权在即梦官方页面完成，登录态保存在服务器上，之后可以在任意电脑调用生成接口。</p>
-  <p><a href="/docs">查看接入文档</a></p>
-  <label>API Key</label>
-  <input id="key" type="password" autocomplete="off" />
-  <button id="enter">进入账号管理</button>
-  <div id="console" hidden>
-    <div class="card">
-      <div class="row">
-        <input id="accountName" placeholder="新即梦账号名称，例如 主号 / 备用号" />
-        <button id="add">添加账号</button>
-      </div>
-      <p class="muted">每个即梦账号单独登录。生成时可以指定用哪一个账号。</p>
-    </div>
-    <div id="accounts"></div>
-  </div>
-  <div class="card" id="status">还没有进入。</div>
-  <script>
-    const statusEl = document.getElementById('status');
-    const keyEl = document.getElementById('key');
-    const consoleEl = document.getElementById('console');
-    const accountsEl = document.getElementById('accounts');
-    const timers = {};
-    const saved = sessionStorage.getItem('dreaminaApiKey');
-    if (saved) keyEl.value = saved;
+  <main>
+    <h1>登录即梦</h1>
+    <p class="muted">点一次按钮，在即梦官方页面完成授权。登录态保存在这台服务器上，之后用 API Key 调用生成即可。</p>
+    <p><a id="docsLink" href="#">查看接入文档</a></p>
 
-    function apiKey() { return keyEl.value.trim(); }
-    async function call(path, method, body) {
-      const res = await fetch(path, {
-        method,
-        headers: {
-          Authorization: 'Bearer ' + apiKey(),
-          ...(body ? { 'Content-Type': 'application/json' } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || '请求失败');
-      return data;
+    <section class="card" id="startCard">
+      <strong>还没有登录</strong>
+      <p class="muted">首次登录会自动开通调用身份，并显示一次 API Key。请马上保存。</p>
+      <div class="actions">
+        <button id="startLogin">登录即梦</button>
+        <button class="secondary" id="showKey">我已有 API Key</button>
+      </div>
+    </section>
+
+    <section class="card" id="waitCard" hidden>
+      <strong>请在即梦官方页面完成授权</strong>
+      <p id="waitText" class="muted">正在准备授权链接…</p>
+      <p id="userCode" class="muted"></p>
+      <div class="actions">
+        <a id="authLink" href="#" target="_blank" rel="noreferrer"><button type="button">打开即梦授权页</button></a>
+        <button class="secondary" id="cancelWait">返回</button>
+      </div>
+    </section>
+
+    <section class="card" id="keyCard" hidden>
+      <strong>请保存 API Key</strong>
+      <p class="muted">这个 Key 只显示这一次。服务端只保存摘要，之后无法再查看原文。</p>
+      <div class="key" id="apiKeyText"></div>
+      <div class="actions">
+        <button id="copyKey">复制 API Key</button>
+        <button class="secondary" id="enterAfterKey">进入账号</button>
+      </div>
+    </section>
+
+    <section class="card" id="reissueCard" hidden>
+      <strong>这个即梦账号已经开通过</strong>
+      <p class="muted">API Key 无法找回。如果你还保存着原来的 Key，可以直接填入。重新发放会让旧 Key 立即失效。</p>
+      <div class="actions">
+        <button id="reissueKey">重新发放 API Key</button>
+        <button class="secondary" id="useOldKey">填入原来的 API Key</button>
+      </div>
+    </section>
+
+    <section class="card" id="existingCard" hidden>
+      <label>API Key</label>
+      <input id="keyInput" type="password" autocomplete="off" />
+      <div class="actions">
+        <button id="enterKey">进入</button>
+        <button class="secondary" id="backStart">返回</button>
+      </div>
+    </section>
+
+    <section class="card warn" id="expiredCard" hidden>
+      <strong>即梦登录已过期</strong>
+      <p class="muted">重新登录不会更换你的 API Key。</p>
+      <div class="actions">
+        <button id="relogin">重新登录即梦</button>
+      </div>
+    </section>
+
+    <section class="card" id="consoleCard" hidden>
+      <div id="summary"></div>
+      <div class="row" style="margin-top:16px">
+        <input id="accountName" placeholder="新即梦账号名称，例如 主号 / 备用号" />
+        <button id="addAccount">添加账号</button>
+      </div>
+      <p class="muted">一个 API Key 可以绑定多个即梦账号。生成时可以指定用哪一个。</p>
+      <div id="accounts"></div>
+      <div class="actions">
+        <button class="secondary" id="leave">退出这个页面</button>
+      </div>
+    </section>
+
+    <p class="muted" id="status"></p>
+  </main>
+  <script>
+    const CFG = ${config};
+    const statusEl = document.getElementById('status');
+    const timers = {};
+    let apiKey = sessionStorage.getItem('dreaminaApiKey') || '';
+    let connect = null;
+    let pollTimer = null;
+
+    document.getElementById('docsLink').href = CFG.docsPath;
+
+    function show(id, on) { document.getElementById(id).hidden = !on; }
+    function setStatus(text, bad) {
+      statusEl.textContent = text || '';
+      statusEl.className = bad ? 'bad' : 'muted';
     }
     function escapeHtml(value) {
       return String(value || '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     }
+    async function request(path, method, body, headers) {
+      const res = await fetch(path, {
+        method,
+        headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(headers || {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || '请求失败');
+      return data;
+    }
+    function userHeaders() { return { Authorization: 'Bearer ' + apiKey }; }
+    function secretHeaders() { return { 'X-Connect-Secret': connect.secret }; }
+
+    function resetHome() {
+      ['startCard','waitCard','keyCard','reissueCard','existingCard','expiredCard','consoleCard'].forEach((id) => show(id, false));
+      show('startCard', true);
+      setStatus('');
+    }
+
+    async function startConnect() {
+      setStatus('');
+      show('startCard', false);
+      show('existingCard', false);
+      show('waitCard', true);
+      document.getElementById('waitText').textContent = '正在准备授权链接…';
+      const data = await request(CFG.connectPath + '/sessions', 'POST', CFG.returnUrl ? { returnUrl: CFG.returnUrl } : {});
+      connect = data;
+      const link = data.verificationUriComplete || data.verificationUri || '';
+      document.getElementById('authLink').href = link || '#';
+      document.getElementById('waitText').textContent = link ? '授权页如果没有自动打开，请点击下面的按钮。' : '没有拿到授权链接。';
+      document.getElementById('userCode').textContent = data.userCode ? '验证码：' + data.userCode : '';
+      if (link) window.open(link, '_blank', 'noopener');
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(pollConnect, 2500);
+      await pollConnect();
+    }
+
+    async function pollConnect() {
+      if (!connect) return;
+      try {
+        const data = await request(CFG.connectPath + '/sessions/' + connect.id, 'GET', null, secretHeaders());
+        if (data.status === 'pending') {
+          document.getElementById('waitText').textContent = '正在等待你在即梦页面完成授权…';
+          return;
+        }
+        clearInterval(pollTimer);
+        if (data.status !== 'logged_in') {
+          show('waitCard', false);
+          show('startCard', true);
+          setStatus(data.error || '登录没有完成', true);
+          return;
+        }
+        const claimed = await request(CFG.connectPath + '/sessions/' + connect.id + '/claim', 'POST', {}, secretHeaders());
+        if (claimed.redirectUrl) {
+          location.href = claimed.redirectUrl;
+          return;
+        }
+        show('waitCard', false);
+        if (claimed.apiKey) {
+          apiKey = claimed.apiKey;
+          sessionStorage.setItem('dreaminaApiKey', apiKey);
+          document.getElementById('apiKeyText').textContent = apiKey;
+          show('keyCard', true);
+          return;
+        }
+        show('reissueCard', true);
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    }
+
+    async function enterConsole() {
+      const data = await request('/v1/accounts', 'GET', null, userHeaders());
+      const items = data.items || [];
+      const expired = items.some((item) => !item.loggedIn);
+      show('startCard', false);
+      show('keyCard', false);
+      show('reissueCard', false);
+      show('existingCard', false);
+      show('waitCard', false);
+      show('consoleCard', true);
+      show('expiredCard', expired);
+      renderAccounts(items);
+      const current = items.find((item) => item.isDefault) || items[0];
+      document.getElementById('summary').innerHTML = current
+        ? '<strong>' + escapeHtml(current.displayName || current.name) + '</strong>' +
+          '<p class="muted">积分 ' + escapeHtml(current.availableCredits || '-') +
+          (current.expiresAt ? ' · 登录有效期至 ' + escapeHtml(current.expiresAt) : '') + '</p>'
+        : '';
+      setStatus(expired ? '有账号需要重新登录。' : '已登录。');
+    }
+
     function loginText(item) {
       if (item.loggedIn) return '<span class="ok">已登录' + (item.displayName ? '：' + escapeHtml(item.displayName) : '') + '</span>';
       if (item.login && item.login.status === 'pending') {
         const link = item.login.verificationUriComplete || item.login.verificationUri || '';
-        return '等待授权' + (item.login.userCode ? '，验证码 ' + escapeHtml(item.login.userCode) : '') +
-          (link ? '<br /><a href="' + escapeHtml(link) + '" target="_blank" rel="noreferrer">' + escapeHtml(link) + '</a>' : '');
+        return '等待授权' + (link ? '<br /><a href="' + escapeHtml(link) + '" target="_blank" rel="noreferrer">打开即梦授权页</a>' : '');
       }
       return '<span class="bad">未登录</span>';
     }
+
     function renderAccounts(items) {
-      accountsEl.innerHTML = items.map((item) => (
-        '<div class="card" data-id="' + escapeHtml(item.id) + '">' +
+      document.getElementById('accounts').innerHTML = items.map((item) => (
+        '<div class="account" data-id="' + escapeHtml(item.id) + '">' +
           '<strong>' + escapeHtml(item.name) + '</strong>' + (item.isDefault ? ' · 默认账号' : '') +
-          '<div class="muted">账号 ID：' + escapeHtml(item.id) + '</div>' +
+          '<div class="muted">账号 ID：' + escapeHtml(item.id) +
+            (item.expiresAt ? ' · 有效期至 ' + escapeHtml(item.expiresAt) : '') +
+            (item.availableCredits ? ' · 积分 ' + escapeHtml(item.availableCredits) : '') +
+          '</div>' +
           '<p>' + loginText(item) + '</p>' +
-          '<button data-act="login">登录这个账号</button>' +
-          '<button data-act="default">设为默认</button>' +
-          '<button data-act="logout">退出登录</button>' +
+          '<div class="actions">' +
+            '<button data-act="login">登录这个账号</button>' +
+            '<button class="secondary" data-act="default">设为默认</button>' +
+            '<button class="secondary" data-act="logout">退出即梦登录</button>' +
+          '</div>' +
         '</div>'
       )).join('');
     }
-    async function refresh() {
-      const data = await call('/v1/accounts', 'GET');
-      renderAccounts(data.items || []);
-      statusEl.textContent = '已进入。可以给多个即梦账号分别登录。';
-    }
-    async function poll(accountId) {
+
+    async function pollAccount(accountId) {
       try {
-        const data = await call('/v1/accounts/' + accountId + '/login', 'GET');
+        const data = await request('/v1/accounts/' + accountId + '/login', 'GET', null, userHeaders());
         if (data.status === 'logged_in') {
           clearInterval(timers[accountId]);
-          await refresh();
+          await enterConsole();
           return;
         }
-        await refresh();
+        await enterConsole();
       } catch (err) {
-        statusEl.textContent = err.message;
+        setStatus(err.message, true);
       }
     }
-    document.getElementById('enter').onclick = async () => {
+
+    document.getElementById('startLogin').onclick = () => startConnect().catch((err) => {
+      show('waitCard', false);
+      show('startCard', true);
+      setStatus(err.message, true);
+    });
+    document.getElementById('cancelWait').onclick = () => {
+      if (pollTimer) clearInterval(pollTimer);
+      resetHome();
+    };
+    document.getElementById('showKey').onclick = () => {
+      show('startCard', false);
+      show('existingCard', true);
+    };
+    document.getElementById('backStart').onclick = resetHome;
+    document.getElementById('useOldKey').onclick = () => {
+      show('reissueCard', false);
+      show('existingCard', true);
+    };
+    document.getElementById('copyKey').onclick = async () => {
+      await navigator.clipboard.writeText(apiKey);
+      setStatus('API Key 已复制。');
+    };
+    document.getElementById('enterAfterKey').onclick = () => enterConsole().catch((err) => setStatus(err.message, true));
+    document.getElementById('enterKey').onclick = async () => {
+      apiKey = document.getElementById('keyInput').value.trim();
       try {
-        sessionStorage.setItem('dreaminaApiKey', apiKey());
-        consoleEl.hidden = false;
-        await refresh();
+        sessionStorage.setItem('dreaminaApiKey', apiKey);
+        await enterConsole();
       } catch (err) {
-        statusEl.textContent = err.message;
+        setStatus(err.message, true);
       }
     };
-    document.getElementById('add').onclick = async () => {
+    document.getElementById('reissueKey').onclick = async () => {
+      try {
+        const data = await request(CFG.connectPath + '/sessions/' + connect.id + '/reissue', 'POST', {}, secretHeaders());
+        apiKey = data.apiKey;
+        sessionStorage.setItem('dreaminaApiKey', apiKey);
+        document.getElementById('apiKeyText').textContent = apiKey;
+        show('reissueCard', false);
+        show('keyCard', true);
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    };
+    document.getElementById('relogin').onclick = async () => {
+      try {
+        const data = await request('/v1/accounts', 'GET', null, userHeaders());
+        const target = (data.items || []).find((item) => !item.loggedIn) || (data.items || [])[0];
+        if (!target) throw new Error('没有可登录的即梦账号');
+        const started = await request('/v1/accounts/' + target.id + '/login', 'POST', {}, userHeaders());
+        const link = started.verificationUriComplete || started.verificationUri;
+        if (link) window.open(link, '_blank', 'noopener');
+        if (timers[target.id]) clearInterval(timers[target.id]);
+        timers[target.id] = setInterval(() => pollAccount(target.id), 2500);
+        setStatus('请在即梦官方页面完成授权。');
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    };
+    document.getElementById('addAccount').onclick = async () => {
       try {
         const name = document.getElementById('accountName').value.trim() || '即梦账号';
-        await call('/v1/accounts', 'POST', { name });
+        await request('/v1/accounts', 'POST', { name }, userHeaders());
         document.getElementById('accountName').value = '';
-        await refresh();
+        await enterConsole();
       } catch (err) {
-        statusEl.textContent = err.message;
+        setStatus(err.message, true);
       }
     };
-    accountsEl.onclick = async (event) => {
+    document.getElementById('accounts').onclick = async (event) => {
       const button = event.target.closest('button');
       const card = event.target.closest('[data-id]');
       if (!button || !card) return;
       const accountId = card.getAttribute('data-id');
       try {
         if (button.dataset.act === 'login') {
-          await call('/v1/accounts/' + accountId + '/login', 'POST');
+          const started = await request('/v1/accounts/' + accountId + '/login', 'POST', {}, userHeaders());
+          const link = started.verificationUriComplete || started.verificationUri;
+          if (link) window.open(link, '_blank', 'noopener');
           if (timers[accountId]) clearInterval(timers[accountId]);
-          timers[accountId] = setInterval(() => poll(accountId), 3000);
-          await refresh();
+          timers[accountId] = setInterval(() => pollAccount(accountId), 2500);
+          await enterConsole();
         }
         if (button.dataset.act === 'default') {
-          await call('/v1/accounts/' + accountId + '/default', 'POST');
-          await refresh();
+          await request('/v1/accounts/' + accountId + '/default', 'POST', {}, userHeaders());
+          await enterConsole();
         }
         if (button.dataset.act === 'logout') {
-          await call('/v1/accounts/' + accountId + '/logout', 'POST');
-          await refresh();
+          await request('/v1/accounts/' + accountId + '/logout', 'POST', {}, userHeaders());
+          await enterConsole();
         }
       } catch (err) {
-        statusEl.textContent = err.message;
+        setStatus(err.message, true);
       }
     };
-    if (saved) document.getElementById('enter').click();
+    document.getElementById('leave').onclick = () => {
+      sessionStorage.removeItem('dreaminaApiKey');
+      apiKey = '';
+      resetHome();
+    };
+
+    if (apiKey) {
+      enterConsole().catch(() => {
+        sessionStorage.removeItem('dreaminaApiKey');
+        apiKey = '';
+        resetHome();
+      });
+    }
   </script>
 </body>
 </html>`;
+}

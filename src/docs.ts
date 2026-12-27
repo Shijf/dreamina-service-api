@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { ServicePaths } from './paths.js';
 
 const docsFile = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../docs/generation.md');
 
@@ -139,8 +140,13 @@ export function renderMarkdown(markdown: string): { html: string; toc: Array<{ i
   return { html: html.join('\n'), toc };
 }
 
-export async function renderDocsPage(): Promise<string> {
-  const markdown = await fs.readFile(docsFile, 'utf8');
+export async function renderDocsPage(paths: ServicePaths): Promise<string> {
+  const markdown = (await fs.readFile(docsFile, 'utf8'))
+    .replaceAll('/v1/admin', paths.adminApi)
+    .replaceAll('/v1/connect', paths.connect)
+    .replaceAll('/login', paths.login)
+    .replaceAll('/docs', paths.docs)
+    .replace(/(^|[^A-Za-z0-9_/-])\/admin(?![A-Za-z0-9_/-])/g, `$1${paths.admin}`);
   const rendered = renderMarkdown(markdown);
   const toc = rendered.toc
     .map((item) => `<a href="#${item.id}">${escapeHtml(item.text)}</a>`)
@@ -187,8 +193,8 @@ export async function renderDocsPage(): Promise<string> {
   <header>
     <strong>即梦服务接入文档</strong>
     <nav>
-      <a href="/docs">文档</a>
-      <a href="/login">登录</a>
+      <a href="${paths.docs}">文档</a>
+      <a href="${paths.login}">登录</a>
     </nav>
   </header>
   <div class="layout">

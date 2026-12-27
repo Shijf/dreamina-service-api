@@ -148,12 +148,14 @@ export async function authStatus(): Promise<{ loggedIn: boolean; expiresAt?: str
   };
 }
 
-export async function accountSummary(): Promise<{ isVip: boolean; availableCredits: string; displayName?: string }> {
+export async function accountSummary(): Promise<{ isVip: boolean; availableCredits: string; displayName?: string; userId?: string }> {
   const account = await runDreamina(['auth', 'account'], 30000);
+  const rawUserId = account.data?.userId;
   return {
     isVip: account.data?.isVip === true,
     availableCredits: readString(account.data?.availableCredits),
     displayName: readString(account.data?.displayName) || undefined,
+    userId: typeof rawUserId === 'number' && Number.isFinite(rawUserId) ? String(rawUserId) : readString(rawUserId) || undefined,
   };
 }
 

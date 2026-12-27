@@ -9,6 +9,8 @@ export interface AccountRecord {
   profile: string;
   isDefault: boolean;
   createdAt: string;
+  jimengUserId?: string;
+  displayName?: string;
 }
 
 export class AccountStore {
@@ -27,6 +29,23 @@ export class AccountStore {
 
   get(id: string): AccountRecord | undefined {
     return this.accounts.get(id);
+  }
+
+  listAll(): AccountRecord[] {
+    return Array.from(this.accounts.values());
+  }
+
+  findByJimengUserId(jimengUserId: string): AccountRecord | undefined {
+    return Array.from(this.accounts.values()).find((account) => account.jimengUserId === jimengUserId);
+  }
+
+  hasProfile(profile: string): boolean {
+    return Array.from(this.accounts.values()).some((account) => account.profile === profile);
+  }
+
+  async save(account: AccountRecord): Promise<void> {
+    this.accounts.set(account.id, account);
+    await saveAccount(account);
   }
 
   defaultFor(userId: string): AccountRecord | undefined {
